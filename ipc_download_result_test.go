@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-func TestV2IPCDownloadResultCleanAndNoInstall(t *testing.T) {
+func TestIPCDownloadResultCleanAndNoInstall(t *testing.T) {
 	payload := bytes.Repeat([]byte("p"), 8192)
 	sum := sha256.Sum256(payload)
 	var count atomicCounter

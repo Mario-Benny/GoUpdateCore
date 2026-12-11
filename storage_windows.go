@@ -17,6 +17,8 @@ var lockProc = syscall.NewLazyDLL("kernel32.dll").NewProc("LockFileEx")
 var unlockProc = syscall.NewLazyDLL("kernel32.dll").NewProc("UnlockFileEx")
 var errBusy = errors.New("busy: another download or clean is active")
 
+// withTryFileLock never waits: competing work returns errBusy so the caller can
+// report a single active task instead of queueing an implicit second download.
 func withTryFileLock(path string, fn func() error) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -32,6 +34,8 @@ func withTryFileLock(path string, fn func() error) error {
 	return fn()
 }
 
+// withStateLock waits up to five seconds: state writes are short transactions
+// that must serialize with the killed-owner recovery case, unlike task locks.
 func withStateLock(root string, fn func() error) error {
 	dir := filepath.Join(root, "download")
 	if e := os.MkdirAll(dir, 0700); e != nil {

@@ -94,6 +94,7 @@ The threads flag requests HTTP connections for one file, not OS threads or simul
 - [IPC protocol](docs/IPC_PROTOCOL.md) — JSON Lines requests and events.
 - [Integration](docs/INTEGRATION.md) — host lifecycle and examples.
 - [Runtime files](docs/RUNTIME_FILE_INVENTORY.md) — data layout and cleanup.
+- [Historical design notes](docs/history/) — early Python comparison; not current specification.
 
 Licensed under the [Zlib License](LICENSE).
 

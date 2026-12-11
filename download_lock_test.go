@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-func TestV2DifferentRootsDownloadIndependently(t *testing.T) {
+func TestDifferentRootsDownloadIndependently(t *testing.T) {
 	payload := []byte("independent roots")
 	sum := sha256.Sum256(payload)
 	entered := make(chan struct{}, 2)
@@ -62,7 +62,7 @@ func TestV2DifferentRootsDownloadIndependently(t *testing.T) {
 		}
 	}
 }
-func TestV2GlobalLockHeldThroughVerification(t *testing.T) {
+func TestGlobalLockHeldThroughVerification(t *testing.T) {
 	payload := []byte("verify under lock")
 	sum := sha256.Sum256(payload)
 	var ranges atomic.Int32

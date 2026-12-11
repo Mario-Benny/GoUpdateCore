@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-func TestV2ManifestSignatureSwitch(t *testing.T) {
+func TestManifestSignatureSwitch(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)

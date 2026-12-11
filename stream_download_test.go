@@ -43,7 +43,7 @@ func chunkedServer(payload []byte, full *atomic.Int32) *httptest.Server {
 	}))
 }
 
-func TestV21UnknownLengthStreamAndCancelRestart(t *testing.T) {
+func TestUnknownLengthStreamAndCancelRestart(t *testing.T) {
 	payload := bytes.Repeat([]byte("unknown-length"), 8192)
 	digest := sha256.Sum256(payload)
 	var full atomic.Int32
@@ -97,7 +97,7 @@ func TestV21UnknownLengthStreamAndCancelRestart(t *testing.T) {
 	}
 }
 
-func TestV21UnknownLengthLimitAndHashMismatch(t *testing.T) {
+func TestUnknownLengthLimitAndHashMismatch(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		payload []byte

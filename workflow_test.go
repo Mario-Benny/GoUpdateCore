@@ -66,7 +66,7 @@ func rangeServer(t *testing.T, payload []byte, requests *atomic.Int32) *httptest
 		_, _ = w.Write(payload)
 	}))
 }
-func TestV2Download32AndResult(t *testing.T) {
+func TestDownload32AndResult(t *testing.T) {
 	payload := bytes.Repeat([]byte("0123456789abcdef"), 512*1024)
 	sum := sha256.Sum256(payload)
 	var requests atomic.Int32
@@ -112,7 +112,7 @@ func TestV2Download32AndResult(t *testing.T) {
 		t.Fatal("existing output overwritten")
 	}
 }
-func TestV2ParameterPrecedenceAndHashBinding(t *testing.T) {
+func TestParameterPrecedenceAndHashBinding(t *testing.T) {
 	root := t.TempDir()
 	if _, err := initConfig(root); err != nil {
 		t.Fatal(err)
@@ -154,7 +154,7 @@ func TestV2ParameterPrecedenceAndHashBinding(t *testing.T) {
 		t.Fatal("invalid threads accepted")
 	}
 }
-func TestV2OptionalHashAndFilePolicy(t *testing.T) {
+func TestOptionalHashAndFilePolicy(t *testing.T) {
 	payload := []byte("arbitrary binary resource")
 	var count atomic.Int32
 	server := rangeServer(t, payload, &count)
@@ -196,7 +196,7 @@ func TestV2OptionalHashAndFilePolicy(t *testing.T) {
 		t.Fatal("HTTP accepted under HTTPS policy")
 	}
 }
-func TestV2SuccessCleanupSwitches(t *testing.T) {
+func TestSuccessCleanupSwitches(t *testing.T) {
 	payload := []byte("cleanup switches")
 	sum := sha256.Sum256(payload)
 	var requests atomic.Int32

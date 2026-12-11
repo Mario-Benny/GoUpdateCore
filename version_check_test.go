@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-func TestV21SemanticVersionOrder(t *testing.T) {
+func TestSemanticVersionOrder(t *testing.T) {
 	for _, test := range []struct {
 		latest, current string
 		want            int
@@ -34,7 +34,7 @@ func TestV21SemanticVersionOrder(t *testing.T) {
 	}
 }
 
-func TestV21ManualCheckStates(t *testing.T) {
+func TestManualCheckStates(t *testing.T) {
 	policy, err := parsePolicy(map[string]any{})
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +57,7 @@ func TestV21ManualCheckStates(t *testing.T) {
 	}
 }
 
-func TestV21VersionFilesAndRemotePolicy(t *testing.T) {
+func TestVersionFilesAndRemotePolicy(t *testing.T) {
 	root := t.TempDir()
 	local := filepath.Join(root, "version.json")
 	if err := os.WriteFile(local, []byte(`{"application":{"latest_version":"v1.3.0-beta.1"}}`), 0600); err != nil {
@@ -119,7 +119,7 @@ func TestV21VersionFilesAndRemotePolicy(t *testing.T) {
 	}
 }
 
-func TestV21GitHubReleaseVersionReusesMetadata(t *testing.T) {
+func TestGitHubReleaseVersionReusesMetadata(t *testing.T) {
 	release := githubRelease{Tag: "v1.3.0", Assets: []releaseAsset{{Name: "update.zip", URL: "https://github.com/owner/repo/releases/download/v1.3.0/update.zip", Size: 5}}}
 	body, _ := json.Marshal(release)
 	var requests atomic.Int32
@@ -144,7 +144,7 @@ func TestV21GitHubReleaseVersionReusesMetadata(t *testing.T) {
 	}
 }
 
-func TestV21GitHubVersionWithoutUniqueAsset(t *testing.T) {
+func TestGitHubVersionWithoutUniqueAsset(t *testing.T) {
 	release := githubRelease{Tag: "v1.3.0", Assets: []releaseAsset{
 		{Name: "windows.zip", URL: "https://github.com/owner/repo/releases/download/v1.3.0/windows.zip", Size: 5},
 		{Name: "linux.zip", URL: "https://github.com/owner/repo/releases/download/v1.3.0/linux.zip", Size: 5},
@@ -169,7 +169,7 @@ func TestV21GitHubVersionWithoutUniqueAsset(t *testing.T) {
 	}
 }
 
-func TestV21ConfigMigrationAndOverrides(t *testing.T) {
+func TestConfigMigrationAndOverrides(t *testing.T) {
 	root := t.TempDir()
 	if _, err := initConfig(root); err != nil {
 		t.Fatal(err)

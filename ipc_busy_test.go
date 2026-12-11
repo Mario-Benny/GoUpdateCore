@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestV2IPCBusySecondDownload(t *testing.T) {
+func TestIPCBusySecondDownload(t *testing.T) {
 	root := t.TempDir()
 	if _, err := initConfig(root); err != nil {
 		t.Fatal(err)

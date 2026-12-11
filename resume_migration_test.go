@@ -16,7 +16,7 @@ import (
 	"testing"
 )
 
-func TestV2LegacyResumeMigration(t *testing.T) {
+func TestLegacyResumeMigration(t *testing.T) {
 	payload := bytes.Repeat([]byte("data"), 1024)
 	sum := sha256.Sum256(payload)
 	var resumed atomic.Bool
@@ -61,7 +61,7 @@ func TestV2LegacyResumeMigration(t *testing.T) {
 		t.Fatalf("legacy cache retained after migration: %v", err)
 	}
 }
-func TestV2UnsafeLegacyResumePreserved(t *testing.T) {
+func TestUnsafeLegacyResumePreserved(t *testing.T) {
 	a := asset{Name: "asset.zip", URL: "https://example.com/asset.zip", Size: 100, SHA256: strings.Repeat("a", 64)}
 	root := t.TempDir()
 	key := sha256.Sum256([]byte(a.URL + "\x00" + strconv.FormatInt(a.Size, 10) + "\x00" + a.SHA256))
@@ -83,7 +83,7 @@ func TestV2UnsafeLegacyResumePreserved(t *testing.T) {
 	}
 }
 
-func TestV2VerifyETagDisabledRestartsUnprovenParts(t *testing.T) {
+func TestVerifyETagDisabledRestartsUnprovenParts(t *testing.T) {
 	payload := bytes.Repeat([]byte("x"), 4096)
 	sum := sha256.Sum256(payload)
 	var unsafeReuse atomic.Bool
