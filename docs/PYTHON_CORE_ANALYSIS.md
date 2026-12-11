@@ -1,6 +1,6 @@
 # Python core analysis (verified subset)
 
-Source: read-only `D:\文件夹\项目\PyUpdateCore`, version 1.0.2 (`pyproject.toml`, `update_core/version.py`). This document records inspected implementation, not an assertion of full parity.
+Source: read-only inspection of the Python reference implementation (`pyproject.toml`, `update_core/version.py`). This document records the inspected implementation, not an assertion of full parity.
 
 | Area | Actual implementation and evidence | Go direction |
 |---|---|---|
@@ -15,4 +15,4 @@ Source: read-only `D:\文件夹\项目\PyUpdateCore`, version 1.0.2 (`pyproject.
 | State persistence | `storage.py`: atomic replacement; cross-process lock for merges; transient IO errors propagate; corrupt JSON quarantined | Versioned state and cross-process lock |
 | Install | `workflow.py`, `windows.py`, `ipc.py`: verified EXE under cache; process wait; second digest check; independent self worker; installer_started only means launch requested | Independent worker and secure cache |
 
-`V1_0_2_FIX_REPORT.md` reports repairs for the historical IPC, state, download ETag, and log retention defects. Source inspection confirmed the corresponding code paths. `V1_0_2_UNRESOLVED_ISSUES.md` says no known blocking defect. This is not a complete historical report or test audit; remaining files require review before a compatibility claim.
+Historical fix and issue reports describe repairs to the earlier IPC, state, download ETag, and log-retention defects. Source inspection confirmed the corresponding code paths and found no known blocking defect. This is not a complete historical report or test audit; remaining files require review before a compatibility claim.

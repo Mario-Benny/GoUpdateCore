@@ -234,7 +234,7 @@ func (s *ipcServer) serve() {
 			continue
 		}
 		if request.Protocol != protocolVersion || request.Type != "request" || request.ID == "" {
-			s.error(request.ID, "ValueError", "invalid protocol v2 request")
+			s.error(request.ID, "ValueError", "invalid protocol request")
 			continue
 		}
 		if request.Params == nil {

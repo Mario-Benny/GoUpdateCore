@@ -111,7 +111,7 @@ func configureV21IPC(t *testing.T, root, url, hash string, autoCheck, autoDownlo
 }
 
 func TestV21FourAutoSwitchCombinations(t *testing.T) {
-	payload := bytes.Repeat([]byte("v0.2.1"), 4096)
+	payload := bytes.Repeat([]byte("payload"), 4096)
 	hash := sha256.Sum256(payload)
 	var ranges atomic.Int32
 	server := rangeServer(t, payload, &ranges)

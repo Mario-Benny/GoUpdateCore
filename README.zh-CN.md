@@ -4,13 +4,13 @@
 
 ## 1. 项目介绍
 
-GoUpdateCore v1.0.0 是 Windows amd64 单文件程序，可检查版本、按配置自动检查与下载更新，也可下载通用资源。它支持 HTTP Range 并发连接、基于 ETag 的断点续传、完整文件 SHA-256 校验，以及可选的 Ed25519 清单验签。宿主可通过 CLI 或 JSON Lines IPC v2 调用，并取得已校验文件的路径和结果。后续操作由宿主决定；核心不负责安装、提权或执行下载文件。
+GoUpdateCore v1.0.0 是 Windows amd64 单文件程序，可检查版本、按配置自动检查与下载更新，也可下载通用资源。它支持 HTTP Range 并发连接、基于 ETag 的断点续传、完整文件 SHA-256 校验，以及可选的 Ed25519 清单验签。宿主可通过 CLI 或 JSON Lines IPC 调用，并取得已校验文件的路径和结果。后续操作由宿主决定；核心不负责安装、提权或执行下载文件。
 
 <p align="center"><img src="assets/readme/update-flow.svg" alt="检查、下载、校验，然后向宿主返回文件路径" width="100%"></p>
 
 ## 2. 下载与嵌入
 
-本地已构建的 v1.0.0 程序为 GoUpdateCore.exe。GitHub Release 建立后可从 Releases 获取正式程序；目前没有可提供的正式下载链接。在 Windows amd64 上使用 go.mod 指定的 Go 工具链从源码构建：
+v1.0.0 正式程序 GoUpdateCore.exe 及其校验文件 GoUpdateCore.exe.sha256 可从 GitHub Releases 页面获取。在 Windows amd64 上使用 go.mod 指定的 Go 工具链从源码构建：
 
 ~~~powershell
 go test ./...
@@ -18,7 +18,7 @@ go test ./...
 .\GoUpdateCore.exe version
 ~~~
 
-宿主可逐条调用 CLI，也可启动 JSON Lines IPC v2 服务：
+宿主可逐条调用 CLI，也可启动 JSON Lines IPC 服务：
 
 ~~~powershell
 .\GoUpdateCore.exe serve --stdio
@@ -77,7 +77,7 @@ threads 参数表示单文件目标 HTTP 连接数，不是操作系统线程数
 ## 5. 更多文档
 
 - [配置文档](docs/CONFIGURATION.md) — 字段、版本来源、安全规则及迁移。
-- [IPC 协议](docs/IPC_PROTOCOL.md) — JSON Lines v2 请求与事件。
+- [IPC 协议](docs/IPC_PROTOCOL.md) — JSON Lines 请求与事件。
 - [集成指南](docs/INTEGRATION.md) — 宿主生命周期与示例。
 - [运行文件](docs/RUNTIME_FILE_INVENTORY.md) — 数据目录和清理。
 

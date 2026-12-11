@@ -1,9 +1,9 @@
-# Keep the verified release executable; ignore other local builds.
+# Build artifacts. Release binaries are attached to GitHub Releases, not committed.
 *.exe
-!/GoUpdateCore.exe
 *.test
 *.out
 *.test.exe
+/dist/
 
 # Runtime data and personal configuration.
 /data/
@@ -17,11 +17,11 @@ state.json
 *.log
 *.jsonl
 
-# Generated validation data; retain the three committed signature vectors.
-/validation/*
-!/validation/python_manifest_fixture.json
-!/validation/python_manifest_canonical.bin
-!/validation/python_manifest_public.b64
+# Test fixtures are committed under the Go-standard testdata/ directory.
+/testdata/*
+!/testdata/python_manifest_fixture.json
+!/testdata/python_manifest_canonical.bin
+!/testdata/python_manifest_public.b64
 
 # Editor and OS files.
 .vscode/

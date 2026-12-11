@@ -4,13 +4,13 @@ Idiomas: [English](README.md) | [简体中文](README.zh-CN.md) | [Español](REA
 
 ## 1. Introducción
 
-GoUpdateCore v1.0.0 es un único ejecutable para Windows amd64. Comprueba versiones, puede comprobar y descargar actualizaciones automáticamente según la configuración y también descarga recursos generales. Admite conexiones HTTP Range concurrentes, reanudación mediante ETag, SHA-256 del archivo completo y verificación opcional de manifiestos con Ed25519. La aplicación anfitriona puede usar la CLI o IPC v2 con JSON Lines y recibe la ruta del archivo verificado y el resultado. La decisión posterior corresponde a la aplicación: el núcleo no instala, eleva privilegios ni ejecuta archivos descargados.
+GoUpdateCore v1.0.0 es un único ejecutable para Windows amd64. Comprueba versiones, puede comprobar y descargar actualizaciones automáticamente según la configuración y también descarga recursos generales. Admite conexiones HTTP Range concurrentes, reanudación mediante ETag, SHA-256 del archivo completo y verificación opcional de manifiestos con Ed25519. La aplicación anfitriona puede usar la CLI o IPC con JSON Lines y recibe la ruta del archivo verificado y el resultado. La decisión posterior corresponde a la aplicación: el núcleo no instala, eleva privilegios ni ejecuta archivos descargados.
 
 <p align="center"><img src="assets/readme/update-flow.svg" alt="Comprobar, descargar y verificar antes de devolver la ruta del archivo" width="100%"></p>
 
 ## 2. Descarga e integración
 
-El ejecutable v1.0.0 compilado localmente es GoUpdateCore.exe. Cuando exista una GitHub Release, podrá obtenerse desde Releases; todavía no hay un enlace público que proporcionar. Para compilar en Windows amd64 con la versión de Go indicada en go.mod:
+Descargue el ejecutable v1.0.0 GoUpdateCore.exe y su suma de comprobación GoUpdateCore.exe.sha256 desde la página de GitHub Releases. Para compilar en Windows amd64 con la versión de Go indicada en go.mod:
 
 ~~~powershell
 go test ./...
@@ -18,7 +18,7 @@ go test ./...
 .\GoUpdateCore.exe version
 ~~~
 
-La aplicación puede invocar comandos CLI o iniciar el servicio IPC v2 con JSON Lines:
+La aplicación puede invocar comandos CLI o iniciar el servicio IPC con JSON Lines:
 
 ~~~powershell
 .\GoUpdateCore.exe serve --stdio
@@ -77,7 +77,7 @@ El parámetro threads solicita conexiones HTTP para un archivo, no hilos del sis
 ## 5. Documentación adicional
 
 - [Configuración](docs/CONFIGURATION.md) — esquema, fuentes de versiones, seguridad y migración.
-- [Protocolo IPC](docs/IPC_PROTOCOL.md) — solicitudes y eventos JSON Lines v2.
+- [Protocolo IPC](docs/IPC_PROTOCOL.md) — solicitudes y eventos JSON Lines.
 - [Integración](docs/INTEGRATION.md) — ciclo de vida y ejemplos.
 - [Archivos de ejecución](docs/RUNTIME_FILE_INVENTORY.md) — datos y limpieza.
 

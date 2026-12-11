@@ -11,7 +11,7 @@ import (
 )
 
 func TestPythonEd25519Fixture(t *testing.T) {
-	input, e := os.ReadFile("validation/python_manifest_fixture.json")
+	input, e := os.ReadFile("testdata/python_manifest_fixture.json")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -25,7 +25,7 @@ func TestPythonEd25519Fixture(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	want, e := os.ReadFile("validation/python_manifest_canonical.bin")
+	want, e := os.ReadFile("testdata/python_manifest_canonical.bin")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -33,7 +33,7 @@ func TestPythonEd25519Fixture(t *testing.T) {
 		t.Fatalf("canonical differs from Python: %q vs %q", canonical, want)
 	}
 	sig := section(doc, "signature")
-	pub64, e := os.ReadFile("validation/python_manifest_public.b64")
+	pub64, e := os.ReadFile("testdata/python_manifest_public.b64")
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -12,9 +12,9 @@ The host owns every action after download. GoUpdateCore neither starts nor insta
 
 The runtime root contains `data/` for configuration, `download/` for default output and state, `download/temp/` for parts, and `logs/` only after a log is needed. A custom destination can be another directory or volume; the core verifies the copied file in a temporary destination file before atomic no-overwrite publication. Destination files with the same name cause an explicit error. If the destination filesystem cannot support atomic no-overwrite publication, the download fails without exposing an incomplete final file.
 
-## Migration from v0.1.0
+## Legacy data migration
 
-Protocol v1 and schema-1 configuration are incompatible with v2. Remove old install calls and handle the returned file in the host. Do not point v2 at a v0.1.0 data root until configuration has been copied and converted to schema 2. `init` never overwrites old configuration. A valid old `download/task_<identity>/` directory can be migrated to `download/temp/task_<identity>/` when the same resource is downloaded; invalid identity or unexpected files cause a preserving error. Historical v0.1.0 reports and release ZIPs remain archival evidence, not v0.2.0 runtime instructions.
+The legacy protocol and schema-1 configuration are incompatible with protocol version 2. Remove old install calls and handle the returned file in the host. Do not use a legacy data root until configuration has been copied and converted to schema 2. `init` never overwrites old configuration. A valid old `download/task_<identity>/` directory can be migrated to `download/temp/task_<identity>/` when the same resource is downloaded; invalid identity or unexpected files cause a preserving error. Historical reports and release ZIPs remain archival evidence, not runtime instructions.
 
 Use "--threads N" or IPC "threads" for the target number of Range connections for one file. Defaults resolve as explicit request, then userdata.defaults.threads, then coredata.download.default_threads (4). coredata.download.max_threads defaults to 32 and may be raised to 64. The result reports actual connections and any downgrade reason; the data root still permits only one active download task. Legacy allowed_threads arrays are read for their maximum, not as a fixed set.
 

@@ -1,4 +1,4 @@
-# v0.2.1 runtime files
+# Runtime files (1.0.0)
 
 The version source and auto-check settings live in the existing `data/userdata.json` and `data/coredata.json`; no new persistent version-check file or service is created. `ready`, check and auto-download notifications exist only on IPC stdout and in the bounded in-process task history. An unknown-length stream uses `download/temp/task_<identity>/part_00` but has no resumable ETag metadata; a retry truncates it and starts from zero. Success cleanup and `clean` continue to follow the rules below.
 
@@ -22,6 +22,6 @@ All paths below are relative to `--data-root` (the user's Windows configuration 
 
 `init` does not create `download/state.json`, `logs/`, task directories, part files or empty logs. It repairs missing base directories but never resets existing configuration or parts. A completed file is published under `download/<filename>` by default, or the explicit destination. The final file is never removed by `clean` or automatic temporary cleanup.
 
-`download/task_<identity>/` is the v0.1.0 layout. On a matching download, schema-1 resume metadata, identity, ETag, thread count and part boundaries are checked before the directory is moved to `download/temp/` and its metadata renamed `resume.json`. Unsafe old data stays in place and causes a diagnostic error. The v0.1.0 `data/state.json` install state is not migrated or modified.
+`download/task_<identity>/` is the legacy layout. On a matching download, schema-1 resume metadata, identity, ETag, thread count and part boundaries are checked before the directory is moved to `download/temp/` and its metadata renamed `resume.json`. Unsafe old data stays in place and causes a diagnostic error. The legacy `data/state.json` install state is not migrated or modified.
 
-`clean --dry-run` lists eligible paths and their bytes without deleting. Plain `clean` removes invalid task cache and completed or corrupt global state. `clean --all` also removes valid task cache, global state and known runtime log files. Both forms take the download lock, refuse competing downloads, reject links in cache paths and leave unknown user files untouched. The `validation/` tree in the source workspace holds tests and historical backups; runtime clean does not access it.
+`clean --dry-run` lists eligible paths and their bytes without deleting. Plain `clean` removes invalid task cache and completed or corrupt global state. `clean --all` also removes valid task cache, global state and known runtime log files. Both forms take the download lock, refuse competing downloads, reject links in cache paths and leave unknown user files untouched. The `testdata/` tree in the source workspace holds test fixtures; runtime clean does not access it.

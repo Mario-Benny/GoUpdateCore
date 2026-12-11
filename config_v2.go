@@ -62,7 +62,7 @@ func loadConfig(root string) (map[string]any, map[string]any, error) {
 			return nil, nil, fmt.Errorf("%s: %w", name, err)
 		}
 		if maps[i]["schema_version"] != float64(2) {
-			return nil, nil, fmt.Errorf("%s uses unsupported schema; v0.2.0 requires schema_version 2", name)
+			return nil, nil, fmt.Errorf("%s uses unsupported schema; schema_version 2 is required", name)
 		}
 	}
 	if err := checkKeys(maps[0], "userdata", "schema_version", "defaults", "version"); err != nil {

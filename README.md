@@ -11,20 +11,20 @@
 <img src="https://img.shields.io/badge/License-Zlib-49a96c?style=flat-square" alt="Zlib License">
 <img src="https://img.shields.io/badge/Third--party_Go_modules-0-49a96c?style=flat-square" alt="Zero third-party Go modules">
 <img src="https://img.shields.io/badge/Connections-1--64-d8a638?style=flat-square" alt="Configurable connections, 1 to 64">
-<img src="https://img.shields.io/badge/JSON_Lines_IPC-v2-d8a638?style=flat-square" alt="JSON Lines IPC v2">
+<img src="https://img.shields.io/badge/JSON_Lines_IPC-d8a638?style=flat-square" alt="JSON Lines IPC">
 </p>
 
 <p align="center"><strong>A lightweight, standalone update and download core for Windows.</strong></p>
 
 ## 1. Introduction
 
-GoUpdateCore v1.0.0 is a single Windows amd64 executable for version checks, configured automatic update checks and downloads, and general resource downloads. It supports concurrent HTTP Range connections, ETag-based resume, full-file SHA-256 verification, and optional Ed25519 verification of manifests. Hosts use CLI commands or JSON Lines IPC v2 and receive the verified file path and result. The host controls what happens next: the core does not install, elevate privileges, or execute downloaded files.
+GoUpdateCore v1.0.0 is a single Windows amd64 executable for version checks, configured automatic update checks and downloads, and general resource downloads. It supports concurrent HTTP Range connections, ETag-based resume, full-file SHA-256 verification, and optional Ed25519 verification of manifests. Hosts use CLI commands or JSON Lines IPC and receive the verified file path and result. The host controls what happens next: the core does not install, elevate privileges, or execute downloaded files.
 
 <p align="center"><img src="assets/readme/update-flow.svg" alt="Check, download, verify, and return the file path to the host" width="100%"></p>
 
 ## 2. Download & Integration
 
-The local v1.0.0 build is GoUpdateCore.exe. A public download link can be added after a GitHub Release exists; there is no Release URL to provide yet. To build from source on Windows amd64 with the Go toolchain specified in go.mod:
+Download the v1.0.0 executable `GoUpdateCore.exe` and its checksum `GoUpdateCore.exe.sha256` from the GitHub Releases page. To build from source on Windows amd64 with the Go toolchain specified in go.mod:
 
 ~~~powershell
 go test ./...
@@ -32,7 +32,7 @@ go test ./...
 .\GoUpdateCore.exe version
 ~~~
 
-A host can call individual CLI commands or start the JSON Lines IPC v2 service:
+A host can call individual CLI commands or start the JSON Lines IPC service:
 
 ~~~powershell
 .\GoUpdateCore.exe serve --stdio
@@ -91,7 +91,7 @@ The threads flag requests HTTP connections for one file, not OS threads or simul
 ## 5. Further Documentation
 
 - [Configuration](docs/CONFIGURATION.md) — schema, version sources, security, and migration.
-- [IPC protocol](docs/IPC_PROTOCOL.md) — JSON Lines v2 requests and events.
+- [IPC protocol](docs/IPC_PROTOCOL.md) — JSON Lines requests and events.
 - [Integration](docs/INTEGRATION.md) — host lifecycle and examples.
 - [Runtime files](docs/RUNTIME_FILE_INVENTORY.md) — data layout and cleanup.
 

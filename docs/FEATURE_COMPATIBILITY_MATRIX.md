@@ -1,8 +1,8 @@
-# Feature compatibility matrix — stability pass
+# Feature compatibility matrix
 
 | Feature | Python reference | Go implementation | Evidence / gap |
 |---|---|---|---|
-| CLI and IPC v1 | `updater.py`, `update_core/ipc.py` | check/download/cancel/install/status/shutdown | IPC cancel/shutdown during check tested; complete Python comparison pending |
+| CLI and legacy IPC | `updater.py`, `update_core/ipc.py` | check/download/cancel/install/status/shutdown | IPC cancel/shutdown during check tested; complete Python comparison pending |
 | Manifest and signature | `manifest.py`, `signatures.py` | Ed25519, SHA-256, canonical JSON | Python-generated fixture bytes/signature matched; arbitrary floats pending |
 | GitHub Release | `providers.py` | latest/tag, unique asset/sidecar, tag validation, configured proxy | unsafe tag tested; live API and proxy fixture pending |
 | Download | `downloader.py` | 1/4/16 Range, resume, SHA-256, cancellation, idle timeout | >30s, stall, small asset, ignored Range tests passed; ETag mutation pending |
