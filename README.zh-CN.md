@@ -80,6 +80,7 @@ threads 参数表示单文件目标 HTTP 连接数，不是操作系统线程数
 - [IPC 协议](docs/IPC_PROTOCOL.md) — JSON Lines 请求与事件。
 - [集成指南](docs/INTEGRATION.md) — 宿主生命周期与示例。
 - [运行文件](docs/RUNTIME_FILE_INVENTORY.md) — 数据目录和清理。
+- [历史设计资料](docs/history/) — 早期 Python 对照记录，非当前规格说明。
 
 采用 [Zlib 许可证](LICENSE)。
 

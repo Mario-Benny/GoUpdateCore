@@ -284,6 +284,8 @@ func downloadLockedDetailed(ctx context.Context, client *http.Client, a asset, r
 	defer cancel()
 	var wg sync.WaitGroup
 	errs := make(chan error, threads)
+	// Integer division distributes remainder bytes to the last segment so the
+	// union of parts is exactly [0, size-1] with no gap or overlap.
 	for i := 0; i < threads; i++ {
 		start := a.Size * int64(i) / int64(threads)
 		end := a.Size*int64(i+1)/int64(threads) - 1

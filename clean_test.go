@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestV2CleanDryRunNormalAndAll(t *testing.T) {
+func TestCleanDryRunNormalAndAll(t *testing.T) {
 	root := t.TempDir()
 	if _, err := initConfig(root); err != nil {
 		t.Fatal(err)
@@ -88,7 +88,7 @@ func TestV2CleanDryRunNormalAndAll(t *testing.T) {
 		}
 	}
 }
-func TestV2CleanRefusesActiveGlobalLock(t *testing.T) {
+func TestCleanRefusesActiveGlobalLock(t *testing.T) {
 	root := t.TempDir()
 	if _, err := initConfig(root); err != nil {
 		t.Fatal(err)

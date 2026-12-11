@@ -80,6 +80,7 @@ El parámetro threads solicita conexiones HTTP para un archivo, no hilos del sis
 - [Protocolo IPC](docs/IPC_PROTOCOL.md) — solicitudes y eventos JSON Lines.
 - [Integración](docs/INTEGRATION.md) — ciclo de vida y ejemplos.
 - [Archivos de ejecución](docs/RUNTIME_FILE_INVENTORY.md) — datos y limpieza.
+- [Notas de diseño históricas](docs/history/) — comparación temprana con Python; no es la especificación actual.
 
 Distribuido bajo la [Licencia Zlib](LICENSE).
 

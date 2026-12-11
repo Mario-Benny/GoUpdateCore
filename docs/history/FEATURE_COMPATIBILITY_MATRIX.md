@@ -1,3 +1,7 @@
+> Historical reference — not current v1.0.0 specification.
+> This matrix records the early Python comparison and is retained for context only.
+> Legacy install and connection-tier entries do not describe v1.0.0 behavior.
+
 # Feature compatibility matrix
 
 | Feature | Python reference | Go implementation | Evidence / gap |

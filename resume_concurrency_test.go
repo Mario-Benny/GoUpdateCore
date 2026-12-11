@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-func TestV2ThirtyTwoConnectionCancelResume(t *testing.T) {
+func TestThirtyTwoConnectionCancelResume(t *testing.T) {
 	payload := bytes.Repeat([]byte("0123456789abcdef"), 512*1024)
 	sum := sha256.Sum256(payload)
 	var phase atomic.Int32
@@ -83,7 +83,7 @@ func TestV2ThirtyTwoConnectionCancelResume(t *testing.T) {
 	}
 }
 
-func TestV2ThirtyTwoIgnoredRangeFallsBack(t *testing.T) {
+func TestThirtyTwoIgnoredRangeFallsBack(t *testing.T) {
 	payload := bytes.Repeat([]byte("fallback-01234567"), 512*1024)
 	sum := sha256.Sum256(payload)
 	var ranged atomic.Int32

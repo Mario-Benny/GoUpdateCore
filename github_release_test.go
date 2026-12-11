@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestV2ReleaseURLForms(t *testing.T) {
+func TestReleaseURLForms(t *testing.T) {
 	cases := []struct {
 		raw, repo, tag string
 		release        bool
@@ -29,7 +29,7 @@ func TestV2ReleaseURLForms(t *testing.T) {
 		}
 	}
 }
-func TestV2ReleaseAssetSelectionAndSidecar(t *testing.T) {
+func TestReleaseAssetSelectionAndSidecar(t *testing.T) {
 	digest := strings.Repeat("a", 64)
 	release := githubRelease{Tag: "v1.2.3", Assets: []releaseAsset{
 		{Name: "sample.zip", URL: "https://github.com/owner/repo/releases/download/v1.2.3/sample.zip", Size: 42},
@@ -72,7 +72,7 @@ func TestV2ReleaseAssetSelectionAndSidecar(t *testing.T) {
 	}
 }
 
-func TestV21CertUtilSidecar(t *testing.T) {
+func TestCertUtilSidecar(t *testing.T) {
 	name := "asset.zip"
 	digest := strings.Repeat("a", 64)
 	for _, data := range []string{

@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestV2HTTPPolicyAndEveryRedirectHop(t *testing.T) {
+func TestHTTPPolicyAndEveryRedirectHop(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://localhost/escape.zip", http.StatusFound)
 	}))
@@ -46,7 +46,7 @@ func TestV2HTTPPolicyAndEveryRedirectHop(t *testing.T) {
 	}
 }
 
-func TestV2ResolvedPrivateAddressFilter(t *testing.T) {
+func TestResolvedPrivateAddressFilter(t *testing.T) {
 	for _, value := range []string{"127.0.0.1", "10.1.2.3", "192.168.1.1", "::1", "fe80::1"} {
 		if !blockedIP(net.ParseIP(value)) {
 			t.Fatalf("accepted private address %s", value)

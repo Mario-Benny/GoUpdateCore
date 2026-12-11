@@ -135,7 +135,7 @@ func TestCustomThreadsIPCAndUnknownSize(t *testing.T) {
 	server := rangeServer(t, payload, &requests)
 	defer server.Close()
 	root := t.TempDir()
-	configureV21IPC(t, root, server.URL+"/asset.zip", hex.EncodeToString(sum[:]), false, false)
+	configureAutoIPC(t, root, server.URL+"/asset.zip", hex.EncodeToString(sum[:]), false, false)
 	corePath := filepath.Join(root, "data", "coredata.json")
 	b, _ := os.ReadFile(corePath)
 	var core map[string]any
@@ -145,7 +145,7 @@ func TestCustomThreadsIPCAndUnknownSize(t *testing.T) {
 	if err := os.WriteFile(corePath, b, 0600); err != nil {
 		t.Fatal(err)
 	}
-	h := startV21IPC(t, root)
+	h := startAutoIPC(t, root)
 	h.until(t, func(v map[string]any) bool { return v["event"] == "ready" })
 	h.send(t, "custom", "download", map[string]any{"threads": float64(12)})
 	finished := h.until(t, func(v map[string]any) bool { return v["event"] == "task_finished" })

@@ -1,3 +1,7 @@
+> Historical reference — not current v1.0.0 specification.
+> This document records the early Python comparison and is retained for context only.
+> It describes legacy install and IPC behavior that no longer exists in v1.0.0.
+
 # Python core analysis (verified subset)
 
 Source: read-only inspection of the Python reference implementation (`pyproject.toml`, `update_core/version.py`). This document records the inspected implementation, not an assertion of full parity.

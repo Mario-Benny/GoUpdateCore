@@ -18,6 +18,8 @@ import (
 const protocolVersion = 2
 const maxTaskHistory = 100
 
+// A task is admitted under mu before its goroutine starts; startGate ensures
+// the accepted response is written before any task event can overtake it.
 var taskIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 type ipcTask struct {
