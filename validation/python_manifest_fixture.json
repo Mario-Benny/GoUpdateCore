@@ -1,0 +1,1 @@
+{"schema_version": 1, "version": "1.2.3", "nested": {"array": [true, null, 9007199254740993, 1.25, "中文", "\\u2028", " ", " ", "<>&"]}, "signature": {"algorithm": "ed25519", "key_id": "fixture", "value": "qiWe+EYDK+vnnNSNICFI44Opcir9qKRlb/IEwh/+7ocJQ3e4IS3CM8MunDKxbDFoz3MCRk2QAiVpRFtitSEvBw=="}}

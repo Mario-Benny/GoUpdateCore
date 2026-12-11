@@ -1,0 +1,30 @@
+# Keep the verified release executable; ignore other local builds.
+*.exe
+!/GoUpdateCore.exe
+*.test
+*.out
+*.test.exe
+
+# Runtime data and personal configuration.
+/data/
+/download/
+/logs/
+/temp/
+/tmp/
+userdata.json
+coredata.json
+state.json
+*.log
+*.jsonl
+
+# Generated validation data; retain the three committed signature vectors.
+/validation/*
+!/validation/python_manifest_fixture.json
+!/validation/python_manifest_canonical.bin
+!/validation/python_manifest_public.b64
+
+# Editor and OS files.
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

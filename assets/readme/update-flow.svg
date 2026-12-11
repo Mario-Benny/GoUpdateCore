@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-labelledby="title desc">
+  <title id="title">GoUpdateCore update flow</title>
+  <desc id="desc">A host requests an update check. GoUpdateCore resolves a resource, downloads it, verifies its bytes, and returns the file path without executing it.</desc>
+  <rect width="1200" height="340" rx="20" fill="#101820"/>
+  <text x="58" y="82" fill="#f5f7f7" font-family="Segoe UI,Arial,sans-serif" font-size="54" font-weight="700">GoUpdateCore</text>
+  <text x="60" y="124" fill="#b5c5cc" font-family="Segoe UI,Arial,sans-serif" font-size="24">Windows update and download core · v1.0.0</text>
+  <path d="M60 158H1140" stroke="#37545e" stroke-width="2"/>
+  <g font-family="Segoe UI,Arial,sans-serif" font-size="25" font-weight="600" text-anchor="middle">
+    <rect x="60" y="199" width="225" height="82" rx="9" fill="#18323b" stroke="#467483" stroke-width="2"/>
+    <text x="172" y="249" fill="#e7f4f3">CHECK</text>
+    <rect x="345" y="199" width="225" height="82" rx="9" fill="#18323b" stroke="#467483" stroke-width="2"/>
+    <text x="457" y="249" fill="#e7f4f3">DOWNLOAD</text>
+    <rect x="630" y="199" width="225" height="82" rx="9" fill="#18323b" stroke="#467483" stroke-width="2"/>
+    <text x="742" y="249" fill="#e7f4f3">VERIFY</text>
+    <rect x="915" y="199" width="225" height="82" rx="9" fill="#236457" stroke="#55ad98" stroke-width="2"/>
+    <text x="1027" y="249" fill="#ffffff">RETURN PATH</text>
+  </g>
+  <g fill="none" stroke="#79c7b7" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M298 240h34m-9-9 9 9-9 9"/>
+    <path d="M583 240h34m-9-9 9 9-9 9"/>
+    <path d="M868 240h34m-9-9 9 9-9 9"/>
+  </g>
+  <text x="60" y="313" fill="#a6bbc2" font-family="Consolas,Menlo,monospace" font-size="18">IPC v2  ·  SHA-256  ·  host controls the next step</text>
+</svg>

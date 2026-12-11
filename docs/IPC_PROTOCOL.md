@@ -1,0 +1,24 @@
+# JSON Lines IPC v2 (GoUpdateCore 1.0.0)
+
+Start `GoUpdateCore.exe --data-root <root> serve --stdio`. Standard output contains UTF-8 protocol JSON Lines only; diagnostics use stderr or `logs/`. Each request has a 1 MiB line limit. Invalid JSON, wrong types, unknown commands and oversized input receive structured errors without ending the service. v0.2.0 intentionally uses `protocol_version:2`; version-1 requests are rejected because install messages and configuration semantics were removed.
+
+Request example:
+
+```json
+{"protocol_version":2,"type":"request","request_id":"r1","command":"download","params":{"url":"https://example.com/asset.zip","threads":4,"expected_sha256":"<64 hex digits>"}}
+```
+
+The response is `type:"response"`, echoes `request_id`, and contains `success:true` with `result` or `success:false` with structured `error.code` and `error.message`. `check` and `download` accept asynchronously and immediately return `{"task_id":"<32 lowercase hex>","accepted":true}`. Use `get_status` or `task_finished` to track them. A `check` result contains `status`, `current_version`, `latest_version`, `update_available`, `download_started`, optional `resource`, and optional `reason`. Status is `up_to_date`, `update_available`, `ahead`, `unknown`, or `check_failed`. A direct URL without version has `unknown` status but may still provide resource metadata. A GitHub Release with an ambiguous or unavailable asset may still report its valid version; `resource` is omitted and automatic download is skipped. `download` does not require a prior `check` or a confirmation flag; the host decides when to send it.
+
+In v0.2.1 the production `serve --stdio` process first emits a `ready` event after configuration validation. If `update.auto_check=true`, it then emits `auto_check_started`, performs one asynchronous check, and emits `version_check_result` after that task's `task_finished`. A confirmed update with `auto_download=true` and one resolved asset emits `auto_download_started` and a separate download `task_finished`; that download task includes `trigger_check_task_id`. If an active or duplicate download prevents it, `auto_download_skipped` gives the reason. Manual `check` follows the same decision rule even when startup checking is disabled. `shutdown` cancels an active startup check. IPC remains protocol version 2; these are additive events and result fields compared with v0.2.0.
+
+Supported commands: `initialize`, `get_version`, `get_status`, `check`, `download`, `cancel`, `clean`, `shutdown`. `clean` accepts `{"all":true,"dry_run":true}` and returns paths, estimated bytes and dry-run status. `cancel` accepts `{"task_id":"..."}`. `shutdown` cancels active work, waits for its goroutines and then replies. `install`, `install_handoff`, process waiting and installer worker modes do not exist in v2.
+
+Progress events use `type:"event", event:"progress"` with `data.status`, `downloaded_bytes` and `total_bytes`. Ordinary `download_progress` is throttled to about one event per 150 ms; stage changes and the final byte count are immediate. Statuses include `download_started`, `download_progress`, `download_retrying`, `download_merging`, `download_verifying`, `download_completed`, `download_cancelled` and `download_failed`. The final outcome is a separate `task_finished` event with task status `completed`, `cancelled` or `failed`. CLI `check` includes `download_attempted` when automatic download was attempted; `download_started` becomes true only after entering the transfer workflow. IPC `auto_download_started` indicates task admission, and the `progress` stage `download_started` confirms transfer startup.
+
+Successful `task_finished.data.result` includes `task_id`, `status`, absolute `path`, `size`, actual `sha256`, `expected_hash_present`, `expected_hash_matched`, optional `expected_sha256`, and `resource` metadata (`filename`, `url`, `size`, `source`, optional version). These fields are available even when `clear_state_on_success=true`, because the IPC task result remains in memory until normal bounded history pruning. The CLI `download` command prints the same result structure as one JSON object.
+
+An IPC process retains up to 100 terminal task records. Active tasks are not pruned. One active download per data root is enforced in memory and by a Windows cross-process file lock; a second download or conflicting clean returns `busy` instead of queuing. A separate data root has its own lock. `get_status` returns an `idle` state if `download/state.json` has not been created or was cleared after success. It also includes the in-process task map.
+
+In 1.0.0, "threads" accepts any integer from 1 through the configured "max_threads" (hard limit 64). Download results include "requested_threads", "actual_threads", optional "downgrade_reason" and "resume_reset_reason". This does not change protocol version 2 or the one-active-download rule.
+
