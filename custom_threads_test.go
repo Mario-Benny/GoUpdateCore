@@ -53,14 +53,14 @@ func TestCustomThreadCountsAndBoundaries(t *testing.T) {
 	}
 }
 
-func TestCustomThreadConfigAndLegacy(t *testing.T) {
+func TestCustomThreadConfigAndDefaults(t *testing.T) {
 	for _, test := range []struct {
 		core    map[string]any
 		wantMax int
 		wantErr bool
 	}{
 		{map[string]any{}, 32, false},
-		{map[string]any{"download": map[string]any{"allowed_threads": []any{float64(1), float64(4), float64(16), float64(32)}}}, 32, false},
+		{map[string]any{"download": map[string]any{"max_threads": float64(32)}}, 32, false},
 		{map[string]any{"download": map[string]any{"default_threads": float64(12), "max_threads": float64(64)}}, 64, false},
 		{map[string]any{"download": map[string]any{"max_threads": float64(65)}}, 0, true},
 		{map[string]any{"download": map[string]any{"max_threads": float64(0)}}, 0, true},
@@ -71,11 +71,11 @@ func TestCustomThreadConfigAndLegacy(t *testing.T) {
 			t.Fatalf("core=%v policy=%+v err=%v", test.core, p, err)
 		}
 	}
-	p, _ := parsePolicy(map[string]any{"download": map[string]any{"allowed_threads": []any{float64(1), float64(4), float64(16), float64(32)}}})
+	p, _ := parsePolicy(map[string]any{"download": map[string]any{"max_threads": float64(32)}})
 	user := map[string]any{"defaults": map[string]any{"threads": float64(7)}}
 	params, err := resolveParams(user, nil, p)
 	if err != nil || params.Threads != 7 {
-		t.Fatalf("legacy now permits 7: %+v %v", params, err)
+		t.Fatalf("default permits 7: %+v %v", params, err)
 	}
 	params, err = resolveParams(user, map[string]any{"threads": float64(12)}, p)
 	if err != nil || params.Threads != 12 {
@@ -135,7 +135,7 @@ func TestCustomThreadsIPCAndUnknownSize(t *testing.T) {
 	server := rangeServer(t, payload, &requests)
 	defer server.Close()
 	root := t.TempDir()
-	configureAutoIPC(t, root, server.URL+"/asset.zip", hex.EncodeToString(sum[:]), false, false)
+	configureV21IPC(t, root, server.URL+"/asset.zip", hex.EncodeToString(sum[:]), false, false)
 	corePath := filepath.Join(root, "data", "coredata.json")
 	b, _ := os.ReadFile(corePath)
 	var core map[string]any
@@ -145,7 +145,7 @@ func TestCustomThreadsIPCAndUnknownSize(t *testing.T) {
 	if err := os.WriteFile(corePath, b, 0600); err != nil {
 		t.Fatal(err)
 	}
-	h := startAutoIPC(t, root)
+	h := startV21IPC(t, root)
 	h.until(t, func(v map[string]any) bool { return v["event"] == "ready" })
 	h.send(t, "custom", "download", map[string]any{"threads": float64(12)})
 	finished := h.until(t, func(v map[string]any) bool { return v["event"] == "task_finished" })
@@ -170,30 +170,5 @@ func TestCustomThreadsIPCAndUnknownSize(t *testing.T) {
 	streamResult, err := runDownloadTask(context.Background(), streamRoot, params, streamCore, policy, "", nil, nil)
 	if err != nil || streamResult.RequestedThreads != 64 || streamResult.ActualThreads != 1 || streamResult.DowngradeReason == "" {
 		t.Fatalf("unknown size: %+v %v", streamResult, err)
-	}
-}
-
-func TestCustomThreadsLegacyPartsPreservedOnCountChange(t *testing.T) {
-	root := t.TempDir()
-	a := asset{Name: "asset.zip", URL: "https://example.com/asset.zip", Size: 1024 * 1024, SHA256: strings.Repeat("a", 64)}
-	dir := filepath.Join(root, "temp", "task_identity")
-	old := filepath.Join(root, "task_identity")
-	if err := os.MkdirAll(old, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := atomicJSON(filepath.Join(old, "state.json"), resumeState{Schema: 1, Asset: a, ETag: `"stable"`, Threads: 4}); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(old, "part_00"), []byte("old"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrateLegacyParts(root, dir, a, 12); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(old, "part_00")); err != nil {
-		t.Fatalf("old part was lost: %v", err)
-	}
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Fatalf("incompatible part migrated: %v", err)
 	}
 }

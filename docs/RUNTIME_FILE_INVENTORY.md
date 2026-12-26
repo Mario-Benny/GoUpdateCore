@@ -1,27 +1,17 @@
-# Runtime files (1.0.0)
+# Runtime files · 1.1.0
 
-The version source and auto-check settings live in the existing `data/userdata.json` and `data/coredata.json`; no new persistent version-check file or service is created. `ready`, check and auto-download notifications exist only on IPC stdout and in the bounded in-process task history. An unknown-length stream uses `download/temp/task_<identity>/part_00` but has no resumable ETag metadata; a retry truncates it and starts from zero. Success cleanup and `clean` continue to follow the rules below.
+The default root is GoUpdateCore under the user configuration directory. Use --data-root to isolate instances. init creates data/userdata.json, data/coredata.json and download/temp without resetting existing files.
 
-All paths below are relative to `--data-root` (the user's Windows configuration directory plus `GoUpdateCore` by default).
+| Path | Lifecycle |
+| --- | --- |
+| download/ | Default output. Existing files are never replaced. |
+| download/.download.lock | Fail-fast process lock shared by download and clean |
+| download/.state.lock | Short state transactions with a five-second acquisition limit |
+| download/state.json | Schema 2 state replaced via a temporary file. Corrupt JSON is quarantined with a timestamp. A new task supersedes stale running state. |
+| download/temp/task_<id>/ | resume.json (schema 1), part_00 through part_63 and merged.tmp. A known length, matching identity, partition count and ETag are required for reuse. Streams restart. |
+| .goupdate-logs.lock | Shared log pruning lock, created on demand |
+| logs/ | On-demand session and task CSV files. See [logging](LOGGING_SPEC.md). |
 
-| Path | Created when | Role |
-| --- | --- | --- |
-| `data/` | `init` | Configuration directory |
-| `data/userdata.json` | `init`, only if missing | User default parameters, schema 2 |
-| `data/coredata.json` | `init`, only if missing | Core policy, schema 2 |
-| `download/` | `init` or download | Default completed resource directory |
-| `download/temp/` | `init` or download | Temporary task directory parent |
-| `download/temp/task_<identity>/resume.json` | Active download | Resource identity, ETag and connection count |
-| `download/temp/task_<identity>/part_XX` | Active download | Range bytes; valid bytes survive cancellation |
-| `download/temp/task_<identity>/merged.tmp` | Merge stage | Complete but unpublished temporary file |
-| `download/state.json` | Download start | Current task state; removed after success by default |
-| `download/.download.lock` | First download or clean | Windows cross-process single-task lock file |
-| `download/.state.lock` | First state transaction | Cross-process state transaction lock file |
-| `logs/runtime.jsonl` | First protocol/CLI error | Bounded runtime diagnostics; never IPC stdout |
-| `logs/task_<id>.jsonl` | Failed task, or successful task when log retention is enabled | Task log |
+The known-size preflight budgets two file lengths in cache and one at the destination. Space can change after a check. The core links verified bytes when possible. Cross-volume transfers stage a verified copy in the destination directory. If a destination link fails, Windows tries MoveFileExW without replacement. FAT32 and exFAT have not been tested on physical media. On Linux and macOS, lack of destination hard links stops publication safely. Plain rename could overwrite a concurrent file. Keep the working directory private and free of links. Destination paths may be absolute or relative to the data root. Reserve data, logs and download/temp for the core.
 
-`init` does not create `download/state.json`, `logs/`, task directories, part files or empty logs. It repairs missing base directories but never resets existing configuration or parts. A completed file is published under `download/<filename>` by default, or the explicit destination. The final file is never removed by `clean` or automatic temporary cleanup.
-
-`download/task_<identity>/` is the legacy layout. On a matching download, schema-1 resume metadata, identity, ETag, thread count and part boundaries are checked before the directory is moved to `download/temp/` and its metadata renamed `resume.json`. Unsafe old data stays in place and causes a diagnostic error. The legacy `data/state.json` install state is not migrated or modified.
-
-`clean --dry-run` lists eligible paths and their bytes without deleting. Plain `clean` removes invalid task cache and completed or corrupt global state. `clean --all` also removes valid task cache, global state and known runtime log files. Both forms take the download lock, refuse competing downloads, reject links in cache paths and leave unknown user files untouched. The `testdata/` tree in the source workspace holds test fixtures; runtime clean does not access it.
+Use clean --dry-run to inspect candidates. clean removes invalid temporary tasks and finished or corrupt state. clean --all additionally discards eligible resumable data and state. Unknown entries, unsupported state versions and I/O errors stop cleanup. A stale running snapshot with no lock owner appears as interrupted in get_status. Session logs have separate management. No old directory migration runs.

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestCleanDryRunNormalAndAll(t *testing.T) {
+func TestV2CleanDryRunNormalAndAll(t *testing.T) {
 	root := t.TempDir()
 	if _, err := initConfig(root); err != nil {
 		t.Fatal(err)
@@ -74,21 +74,21 @@ func TestCleanDryRunNormalAndAll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all.Paths) < 2 {
+	if len(all.Paths) != 1 {
 		t.Fatalf("all=%+v", all)
 	}
-	for _, path := range []string{valid, log} {
+	for _, path := range []string{valid} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("cache retained %s: %v", path, err)
 		}
 	}
-	for _, path := range []string{finished, filepath.Join(root, "data", "userdata.json"), filepath.Join(root, "data", "coredata.json")} {
+	for _, path := range []string{log, finished, filepath.Join(root, "data", "userdata.json"), filepath.Join(root, "data", "coredata.json")} {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("user file removed %s: %v", path, err)
 		}
 	}
 }
-func TestCleanRefusesActiveGlobalLock(t *testing.T) {
+func TestV2CleanRefusesActiveGlobalLock(t *testing.T) {
 	root := t.TempDir()
 	if _, err := initConfig(root); err != nil {
 		t.Fatal(err)

@@ -15,6 +15,8 @@ import (
 const maxVersionFileBytes = 64 * 1024
 
 type checkResult struct {
+	Release           *releaseDetails `json:"release,omitempty"`
+	Error             map[string]any  `json:"error,omitempty"`
 	Status            string          `json:"status"`
 	CurrentVersion    string          `json:"current_version,omitempty"`
 	LatestVersion     string          `json:"latest_version,omitempty"`
@@ -95,13 +97,22 @@ func readVersionFile(ctx context.Context, root string, params taskParams, core m
 }
 
 func runVersionCheck(ctx context.Context, root string, params taskParams, core map[string]any, policy corePolicy) (checkResult, error) {
+	defer flushLogs()
+	tr := tracing(ctx)
+	if tr.root == "" {
+		tr = trace{root: root, p: policy.Log}
+		ctx = context.WithValue(ctx, traceKey{}, tr)
+	}
+	tr.emit("INFO", "check_started", "", nil)
 	result := checkResult{Status: "unknown", CurrentVersion: strings.TrimSpace(params.CurrentVersion)}
+	defer func() { tr.emit("INFO", "version_compared", "", map[string]any{"detail": result.Status}) }()
 	fail := func(err error) (checkResult, error) {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
 		result.Status = "check_failed"
-		result.Reason = err.Error()
+		result.Error = diagnostic(err)
+		result.Reason = result.Error["message"].(string)
 		return result, nil
 	}
 	var info *resourceInfo
@@ -128,6 +139,7 @@ func runVersionCheck(ctx context.Context, root string, params taskParams, core m
 		if err != nil {
 			return fail(err)
 		}
+		result.Release = release.details()
 		latest = strings.TrimPrefix(strings.TrimPrefix(release.Tag, "v"), "V")
 		if params.URL == "" || params.URL == lookup.URL {
 			resourceAttempted = true
@@ -151,6 +163,9 @@ func runVersionCheck(ctx context.Context, root string, params taskParams, core m
 		if latest == "" && (resolved.Source == "github_release" || resolved.Source == "manifest") {
 			latest = resolved.Version
 		}
+	}
+	if result.Release == nil && info != nil {
+		result.Release = info.Release
 	}
 	result.Resource = info
 	result.LatestVersion = strings.TrimSpace(latest)

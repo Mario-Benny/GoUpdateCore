@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
+
 	"io"
 	"net/http"
 	"os"
@@ -19,7 +19,7 @@ func streamUnknownSize(ctx context.Context, client *http.Client, a asset, root, 
 	if maxSize <= 0 {
 		return "", 0, errors.New("invalid stream size limit")
 	}
-	if err := os.MkdirAll(destination, 0700); err != nil {
+	if err := safeDir(destination); err != nil {
 		return "", 0, err
 	}
 	if info, err := os.Lstat(destination); err != nil || info.Mode()&os.ModeSymlink != 0 {
@@ -41,14 +41,14 @@ func streamUnknownSize(ctx context.Context, client *http.Client, a asset, root, 
 	}
 	key := sha256.Sum256([]byte(a.URL + "\x00stream\x00" + a.SHA256))
 	dir := filepath.Join(root, "temp", "task_"+hex.EncodeToString(key[:8]))
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := safeDir(dir); err != nil {
 		return "", 0, err
 	}
 	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return "", 0, errors.New("unsafe stream temp directory")
 	}
 	part := filepath.Join(dir, "part_00")
-	if info, err := os.Lstat(part); err == nil && !info.Mode().IsRegular() {
+	if info, err := os.Lstat(part); err == nil && (!info.Mode().IsRegular() || !singleLink(part)) {
 		return "", 0, errors.New("unsafe stream part")
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", 0, err
@@ -57,13 +57,7 @@ func streamUnknownSize(ctx context.Context, client *http.Client, a asset, root, 
 	if err != nil {
 		return "", 0, err
 	}
-	request, err := http.NewRequestWithContext(ctx, "GET", a.URL, nil)
-	if err != nil {
-		file.Close()
-		return "", 0, err
-	}
-	request.Header.Set("Accept-Encoding", "identity")
-	response, err := client.Do(request)
+	response, err := retryRequest(ctx, client, a, -1, 0, tracing(ctx).retries)
 	if err != nil {
 		file.Close()
 		return "", 0, err
@@ -71,7 +65,7 @@ func streamUnknownSize(ctx context.Context, client *http.Client, a asset, root, 
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
 		file.Close()
-		return "", 0, fmt.Errorf("stream HTTP %d", response.StatusCode)
+		return "", 0, responseError(response)
 	}
 	if response.ContentLength > maxSize {
 		file.Close()
@@ -86,6 +80,12 @@ func streamUnknownSize(ctx context.Context, client *http.Client, a asset, root, 
 		}
 		n, readErr := response.Body.Read(buffer)
 		if n > 0 {
+			if written%(1<<20) < 65536 {
+				if err := space(dir, int64(n)); err != nil {
+					file.Close()
+					return "", written, err
+				}
+			}
 			if written+int64(n) > maxSize {
 				file.Close()
 				return "", written, errors.New("stream exceeds max_file_size_mb")
@@ -127,6 +127,9 @@ func streamUnknownSize(ctx context.Context, client *http.Client, a asset, root, 
 		stage("download_verifying", written, written)
 	}
 	if err := verifyFile(part, a); err != nil {
+		return "", written, err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", written, err
 	}
 	if err := publishVerified(part, final, a); err != nil {

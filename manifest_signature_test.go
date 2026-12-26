@@ -13,12 +13,12 @@ import (
 	"testing"
 )
 
-func TestManifestSignatureSwitch(t *testing.T) {
+func TestV2ManifestSignatureSwitch(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc := map[string]any{"schema_version": 1, "version": "1.2.3", "installer": map[string]any{
+	doc := map[string]any{"release_notes": "hello", "schema_version": 1, "version": "1.2.3", "installer": map[string]any{
 		"name": "asset.zip", "url": "https://example.com/asset.zip", "size": 5, "sha256": strings.Repeat("a", 64)}}
 	canonical, err := canonicalManifest(doc)
 	if err != nil {
@@ -36,11 +36,11 @@ func TestManifestSignatureSwitch(t *testing.T) {
 		return &http.Client{Transport: localAssetTransport{base: transport, target: target}}, nil
 	}
 	defer func() { metadataClientFactory = previous; transport.CloseIdleConnections() }()
-	policy := corePolicy{Hosts: []any{"example.com"}, HTTPS: true, SHARequired: true, SignatureRequired: true, MaxSize: 1024, StrictType: true, Extensions: defaultExtensions}
+	policy := corePolicy{Hosts: []any{"example.com"}, HTTPS: true, SHARequired: true, SignatureRequired: true, MaxSize: 1024}
 	core := map[string]any{"security": map[string]any{"trusted_manifest_keys": map[string]any{"test": base64.StdEncoding.EncodeToString(pub)}}}
 	params := taskParams{ManifestURL: "https://example.com/manifest.json"}
 	info, err := resolveManifest(context.Background(), params, core, policy)
-	if err != nil || info.Source != "manifest" || info.Name != "asset.zip" {
+	if err != nil || info.Source != "manifest" || info.Name != "asset.zip" || info.Key != "test" || !info.Signed || !info.Release.Verified || info.Release.Notes != "hello" {
 		t.Fatalf("signed manifest=%+v %v", info, err)
 	}
 	section(doc, "installer")["size"] = 6
@@ -59,7 +59,7 @@ func TestManifestSignatureSwitch(t *testing.T) {
 		t.Fatal("unsigned required manifest accepted")
 	}
 	policy.SignatureRequired = false
-	if _, err = resolveManifest(context.Background(), params, core, policy); err != nil {
+	if unsigned, e := resolveManifest(context.Background(), params, core, policy); e != nil || unsigned.Release.Verified || unsigned.Signed {
 		t.Fatal("optional unsigned manifest rejected", err)
 	}
 }

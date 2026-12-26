@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestReleaseURLForms(t *testing.T) {
+func TestV2ReleaseURLForms(t *testing.T) {
 	cases := []struct {
 		raw, repo, tag string
 		release        bool
@@ -29,7 +29,7 @@ func TestReleaseURLForms(t *testing.T) {
 		}
 	}
 }
-func TestReleaseAssetSelectionAndSidecar(t *testing.T) {
+func TestV2ReleaseAssetSelectionAndSidecar(t *testing.T) {
 	digest := strings.Repeat("a", 64)
 	release := githubRelease{Tag: "v1.2.3", Assets: []releaseAsset{
 		{Name: "sample.zip", URL: "https://github.com/owner/repo/releases/download/v1.2.3/sample.zip", Size: 42},
@@ -53,7 +53,7 @@ func TestReleaseAssetSelectionAndSidecar(t *testing.T) {
 		return &http.Client{Transport: localAssetTransport{base: transport, target: target}}, nil
 	}
 	defer func() { metadataClientFactory = previous; transport.CloseIdleConnections() }()
-	policy := corePolicy{Hosts: []any{"github.com"}, HTTPS: true, SHARequired: true, MaxSize: 1024, StrictType: true, Extensions: defaultExtensions}
+	policy := corePolicy{Hosts: []any{"github.com"}, HTTPS: true, SHARequired: true, MaxSize: 1024}
 	ref := releaseRef{Repository: "owner/repo"}
 	if _, err := resolveGitHubRelease(context.Background(), ref, taskParams{}, map[string]any{}, policy); err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		t.Fatalf("missing ambiguity: %v", err)
@@ -72,7 +72,7 @@ func TestReleaseAssetSelectionAndSidecar(t *testing.T) {
 	}
 }
 
-func TestCertUtilSidecar(t *testing.T) {
+func TestV21CertUtilSidecar(t *testing.T) {
 	name := "asset.zip"
 	digest := strings.Repeat("a", 64)
 	for _, data := range []string{

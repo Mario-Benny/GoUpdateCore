@@ -1,24 +1,30 @@
-# JSON Lines IPC (GoUpdateCore 1.0.0)
+# JSON Lines IPC v3 · GoUpdateCore 1.1.0
 
-Start `GoUpdateCore.exe --data-root <root> serve --stdio`. Standard output contains UTF-8 protocol JSON Lines only; diagnostics use stderr or `logs/`. Each request has a 1 MiB line limit. Invalid JSON, wrong types, unknown commands and oversized input receive structured errors without ending the service. 1.0.0 uses `protocol_version:2`; requests with other protocol versions are rejected because install messages and configuration semantics were removed.
+Run serve --stdio with the same data root as init. Read stdout continuously. Each UTF-8 request ends with LF and fits in 1 MiB including LF. A nonempty request_id is limited to 128 bytes. Use unique identifiers without secrets. One example per line follows.
 
-Request example:
+~~~json
+{"protocol_version":3,"type":"request","request_id":"a","command":"check","params":{"current_version":"1.0","latest_version":"1.1"}}
+{"protocol_version":3,"type":"request","request_id":"b","command":"heartbeat"}
+{"protocol_version":3,"type":"request","request_id":"c","command":"shutdown"}
+~~~
 
-```json
-{"protocol_version":2,"type":"request","request_id":"r1","command":"download","params":{"url":"https://example.com/asset.zip","threads":4,"expected_sha256":"<64 hex digits>"}}
-```
+The ready event contains ready, engine_version, protocol_version, config_schema, log_schema, commands, capabilities and auto_check on success. A failed startup reports ready=false with a reason. Each frame carries increasing seq and protocol_version. Route by type before request_id because events can share the originating ID. Responses carry success and result or a structured [error](ERROR_CODES.md).
 
-The response is `type:"response"`, echoes `request_id`, and contains `success:true` with `result` or `success:false` with structured `error.code` and `error.message`. `check` and `download` accept asynchronously and immediately return `{"task_id":"<32 lowercase hex>","accepted":true}`. Use `get_status` or `task_finished` to track them. A `check` result contains `status`, `current_version`, `latest_version`, `update_available`, `download_started`, optional `resource`, and optional `reason`. Status is `up_to_date`, `update_available`, `ahead`, `unknown`, or `check_failed`. A direct URL without version has `unknown` status but may still provide resource metadata. A GitHub Release with an ambiguous or unavailable asset may still report its valid version; `resource` is omitted and automatic download is skipped. `download` does not require a prior `check` or a confirmation flag; the host decides when to send it.
+| Command | Parameters and result |
+| --- | --- |
+| get_version | Engine and protocol identity |
+| heartbeat | Reset the configured heartbeat watchdog and return alive |
+| check, download | [Task fields](CONFIGURATION.md). Receive accepted and task_id before task events. |
+| get_status | Current state and a map of tasks including up to 100 terminal records. A persisted running state observed with no lock owner is reported as interrupted. This is a snapshot, not an instruction to resume |
+| cancel | task_id. running becomes cancelling until work stops. Finished tasks keep their outcome. |
+| clean | Optional all and dry_run booleans. Returns paths and bytes. |
+| shutdown | Stop admission, cancel active work, wait for workers and return shutdown_completed, reason, cancelled IDs, retained paths, resumable directories and cleaned paths. |
 
-In 1.0.0 the production `serve --stdio` process first emits a `ready` event after configuration validation. If `update.auto_check=true`, it then emits `auto_check_started`, performs one asynchronous check, and emits `version_check_result` after that task's `task_finished`. A confirmed update with `auto_download=true` and one resolved asset emits `auto_download_started` and a separate download `task_finished`; that download task includes `trigger_check_task_id`. If an active or duplicate download prevents it, `auto_download_skipped` gives the reason. Manual `check` follows the same decision rule even when startup checking is disabled. `shutdown` cancels an active startup check. IPC remains protocol version 2.
+Events include ready, auto_check_started, version_check_result, auto_download_started, auto_download_skipped, download_connections, download_downgraded, retry, progress, task_finished and shutdown on host loss if writable. Progress is throttled around 150 ms. data contains stage, downloaded_bytes, total_bytes, bytes_per_second, eta_seconds, requested_connections, actual_connections, attempt and an optional downgrade_reason. Unknown measurements may be null or absent. A task ends once as completed, failed or cancelled. A completed check can report check_failed in its result. Link automatic downloads via trigger_check_task_id.
 
-Supported commands: `initialize`, `get_version`, `get_status`, `check`, `download`, `cancel`, `clean`, `shutdown`. `clean` accepts `{"all":true,"dry_run":true}` and returns paths, estimated bytes and dry-run status. `cancel` accepts `{"task_id":"..."}`. `shutdown` cancels active work, waits for its goroutines and then replies. Install, install-handoff, process waiting and installer worker modes do not exist in this protocol.
+A download result contains path, size, sha256, expected_hash_present, expected_hash_matched, requested_threads, actual_threads and optional downgrade_reason and resume_reset_reason. resource includes hash_source, signature_verified and optional trusted_key_id. Check release metadata includes release_name, release_tag, release_url, published_at, release_notes, notes_format, notes_verified and notes_truncated. Do not execute notes.
 
-Progress events use `type:"event", event:"progress"` with `data.status`, `downloaded_bytes` and `total_bytes`. Ordinary `download_progress` is throttled to about one event per 150 ms; stage changes and the final byte count are immediate. Statuses include `download_started`, `download_progress`, `download_retrying`, `download_merging`, `download_verifying`, `download_completed`, `download_cancelled` and `download_failed`. The final outcome is a separate `task_finished` event with task status `completed`, `cancelled` or `failed`. CLI `check` includes `download_attempted` when automatic download was attempted; `download_started` becomes true only after entering the transfer workflow. IPC `auto_download_started` indicates task admission, and the `progress` stage `download_started` confirms transfer startup.
+Send heartbeat more frequently than host.heartbeat_seconds when enabled. Optional --host-pid explicitly identifies the monitored process. EOF, input failure, stalled or broken stdout, heartbeat expiry and observed process exit trigger cancellation. Recovery and completed files are preserved. Shutdown inventories reflect observed files and bounded history. Delivery cannot be guaranteed after a broken pipe. CLI does not use this watchdog.
 
-Successful `task_finished.data.result` includes `task_id`, `status`, absolute `path`, `size`, actual `sha256`, `expected_hash_present`, `expected_hash_matched`, optional `expected_sha256`, and `resource` metadata (`filename`, `url`, `size`, `source`, optional version). These fields are available even when `clear_state_on_success=true`, because the IPC task result remains in memory until normal bounded history pruning. The CLI `download` command prints the same result structure as one JSON object.
 
-An IPC process retains up to 100 terminal task records. Active tasks are not pruned. One active download per data root is enforced in memory and by a Windows cross-process file lock; a second download or conflicting clean returns `busy` instead of queuing. A separate data root has its own lock. `get_status` returns an `idle` state if `download/state.json` has not been created or was cleared after success. It also includes the in-process task map.
-
-In 1.0.0, "threads" accepts any integer from 1 through the configured "max_threads" (hard limit 64). Download results include "requested_threads", "actual_threads", optional "downgrade_reason" and "resume_reset_reason". This does not change protocol version 2 or the one-active-download rule.
-
+A retained Range checkpoint can generate a download_paused CSV row. This does not create another IPC terminal event. Wait for task_finished and check the shutdown summary if the channel remains open.

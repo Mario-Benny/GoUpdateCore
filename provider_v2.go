@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -22,7 +21,17 @@ type releaseAsset struct {
 	URL  string `json:"browser_download_url"`
 	Size int64  `json:"size"`
 }
+
+func (r githubRelease) details() *releaseDetails {
+	notes, cut := boundedNotes(r.Body)
+	return &releaseDetails{Name: r.Name, Notes: notes, Tag: r.Tag, Page: r.HTML, Published: r.Date, Format: "markdown", Truncated: cut}
+}
+
 type githubRelease struct {
+	Name       string         `json:"name"`
+	Body       string         `json:"body"`
+	HTML       string         `json:"html_url"`
+	Date       string         `json:"published_at"`
 	Tag        string         `json:"tag_name"`
 	Draft      bool           `json:"draft"`
 	Prerelease bool           `json:"prerelease"`
@@ -100,23 +109,20 @@ func fetchGitHubRelease(ctx context.Context, ref releaseRef, params taskParams, 
 		return releaseRef{}, githubRelease{}, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "GoUpdateCore/1.0.0")
+	req.Header.Set("User-Agent", policy.Agent)
 	resp, err := client.Do(req)
 	if err != nil {
 		return releaseRef{}, githubRelease{}, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == 403 || resp.StatusCode == 429 {
-		return releaseRef{}, githubRelease{}, errors.New("GitHub API rate limited")
-	}
 	if resp.StatusCode != 200 {
-		return releaseRef{}, githubRelease{}, fmt.Errorf("GitHub API HTTP %d", resp.StatusCode)
+		return releaseRef{}, githubRelease{}, responseError(resp)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024+1))
 	if err != nil {
 		return releaseRef{}, githubRelease{}, err
 	}
-	if len(body) > 1024*1024 {
+	if len(body) > 2*1024*1024 {
 		return releaseRef{}, githubRelease{}, errors.New("GitHub API response too large")
 	}
 	var release githubRelease
@@ -176,15 +182,17 @@ func selectGitHubAsset(ctx context.Context, ref releaseRef, release githubReleas
 		return resourceInfo{}, err
 	}
 	digest := params.ExpectedSHA256
-	var sidecars []releaseAsset
+	var sidecars, exact []releaseAsset
 	for _, a := range release.Assets {
 		if strings.EqualFold(a.Name, chosen.Name+".sha256") {
-			sidecars = []releaseAsset{a}
-			break
+			exact = append(exact, a)
 		}
 		if strings.HasSuffix(strings.ToLower(a.Name), ".sha256") {
 			sidecars = append(sidecars, a)
 		}
+	}
+	if len(exact) > 0 {
+		sidecars = exact
 	}
 	if len(sidecars) > 1 {
 		return resourceInfo{}, errors.New("ambiguous SHA-256 sidecars")
@@ -228,7 +236,14 @@ func selectGitHubAsset(ctx context.Context, ref releaseRef, release githubReleas
 		return resourceInfo{}, err
 	}
 	tag := strings.TrimPrefix(strings.TrimPrefix(release.Tag, "v"), "V")
-	return resourceInfo{Name: name, URL: chosen.URL, Size: chosen.Size, ExpectedSHA256: strings.ToLower(digest), Source: "github_release", Version: tag}, nil
+	source := "computed"
+	if digest != "" {
+		source = "sidecar"
+	}
+	if params.ExpectedSHA256 != "" {
+		source = "explicit"
+	}
+	return resourceInfo{Release: release.details(), HashSource: source, Name: name, URL: chosen.URL, Size: chosen.Size, ExpectedSHA256: strings.ToLower(digest), Source: "github_release", Version: tag}, nil
 }
 
 func parseSHA256Sidecar(raw []byte, name string) (string, error) {

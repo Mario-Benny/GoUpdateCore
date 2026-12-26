@@ -16,7 +16,6 @@ type cleanResult struct {
 
 var taskDirPattern = regexp.MustCompile(`^task_[0-9a-f]{16}$`)
 var partNamePattern = regexp.MustCompile(`^part_[0-9]{2}$`)
-var taskLogPattern = regexp.MustCompile(`^task_[0-9a-f]{32}\.jsonl$`)
 
 func cacheSize(path string) (int64, error) {
 	info, err := os.Lstat(path)
@@ -43,7 +42,7 @@ func cacheSize(path string) (int64, error) {
 	}
 	return total, nil
 }
-func validTaskCache(path string, legacy bool) (bool, error) {
+func validTaskCache(path string) (bool, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return false, err
@@ -52,9 +51,7 @@ func validTaskCache(path string, legacy bool) (bool, error) {
 		return false, errors.New("unsafe task cache path")
 	}
 	stateName := "resume.json"
-	if legacy {
-		stateName = "state.json"
-	}
+
 	entries, err := os.ReadDir(path)
 	if err != nil {
 		return false, err
@@ -77,7 +74,10 @@ func validTaskCache(path string, legacy bool) (bool, error) {
 		}
 	}
 	resume, err := readResume(filepath.Join(path, stateName))
-	if err != nil || resume.Schema != 1 || resume.Asset.URL == "" || resume.Asset.Size <= 0 || resume.Threads < 1 || resume.Threads > 32 {
+	if err != nil && !errors.Is(err, errCorruptResume) {
+		return false, err
+	}
+	if err != nil || resume.Schema != 1 || resume.Asset.URL == "" || resume.Asset.Size <= 0 || resume.Threads < 1 || resume.Threads > 64 || resume.Asset.Size > 1<<40 {
 		return false, nil
 	}
 	if resume.ETag == "" {
@@ -128,7 +128,7 @@ func runClean(root string, all, dry bool) (cleanResult, error) {
 					continue
 				}
 				candidate := filepath.Join(temp, entry.Name())
-				valid, err := validTaskCache(candidate, false)
+				valid, err := validTaskCache(candidate)
 				if err != nil {
 					return err
 				}
@@ -139,60 +139,20 @@ func runClean(root string, all, dry bool) (cleanResult, error) {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		if all {
-			entries, err := os.ReadDir(downloadRoot)
-			if err != nil {
-				return err
-			}
-			for _, entry := range entries {
-				if !taskDirPattern.MatchString(entry.Name()) {
-					continue
-				}
-				candidate := filepath.Join(downloadRoot, entry.Name())
-				if _, err := validTaskCache(candidate, true); err != nil {
-					return err
-				}
-				candidates = append(candidates, candidate)
-			}
-		}
 		statePath := filepath.Join(downloadRoot, "state.json")
 		if _, err := os.Lstat(statePath); err == nil {
-			if all {
-				candidates = append(candidates, statePath)
-			} else if state, stateErr := readDownloadState(root); stateErr != nil || state["status"] == "completed" {
+			if st, e := os.Lstat(statePath); e != nil || !st.Mode().IsRegular() {
+				return errors.New("unsafe state path")
+			}
+			state, stateErr := readDownloadState(root)
+			if stateErr != nil && !errors.Is(stateErr, errCorruptState) {
+				return stateErr
+			}
+			if all || stateErr != nil || state["status"] == "completed" {
 				candidates = append(candidates, statePath)
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
-		}
-		if all {
-			recovery := filepath.Join(downloadRoot, "state_recovery.log")
-			if info, err := os.Lstat(recovery); err == nil {
-				if !info.Mode().IsRegular() {
-					return errors.New("state recovery log is unsafe")
-				}
-				candidates = append(candidates, recovery)
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			logs := filepath.Join(root, "logs")
-			if logInfo, err := os.Lstat(logs); err == nil {
-				if !logInfo.IsDir() || logInfo.Mode()&os.ModeSymlink != 0 {
-					return errors.New("logs directory is unsafe")
-				}
-				entries, err := os.ReadDir(logs)
-				if err != nil {
-					return err
-				}
-				for _, entry := range entries {
-					name := entry.Name()
-					if name == "runtime.jsonl" || name == "runtime.jsonl.1" || taskLogPattern.MatchString(name) {
-						candidates = append(candidates, filepath.Join(logs, name))
-					}
-				}
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
 		}
 		for _, path := range candidates {
 			size, err := cacheSize(path)
@@ -209,7 +169,20 @@ func runClean(root string, all, dry bool) (cleanResult, error) {
 				return err
 			}
 			if info.IsDir() {
-				if err = os.RemoveAll(path); err != nil {
+				entries, e := os.ReadDir(path)
+				if e != nil {
+					return e
+				}
+				for _, item := range entries {
+					name := item.Name()
+					if name != "resume.json" && name != "merged.tmp" && name != "resume.json.new" && !partNamePattern.MatchString(name) {
+						return errors.New("unexpected cache entry")
+					}
+					if err = os.Remove(filepath.Join(path, name)); err != nil {
+						return err
+					}
+				}
+				if err = os.Remove(path); err != nil {
 					return err
 				}
 			} else {

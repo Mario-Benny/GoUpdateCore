@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestIPCBusySecondDownload(t *testing.T) {
+func TestV2IPCBusySecondDownload(t *testing.T) {
 	root := t.TempDir()
 	if _, err := initConfig(root); err != nil {
 		t.Fatal(err)
@@ -29,8 +29,8 @@ func TestIPCBusySecondDownload(t *testing.T) {
 	if err := os.WriteFile(path, b, 0600); err != nil {
 		t.Fatal(err)
 	}
-	input := `{"protocol_version":2,"type":"request","request_id":"second","command":"download","params":{"url":"https://example.com/file.zip"}}` + "\n" +
-		`{"protocol_version":2,"type":"request","request_id":"exit","command":"shutdown"}` + "\n"
+	input := `{"protocol_version":3,"type":"request","request_id":"second","command":"download","params":{"url":"https://example.com/file.zip"}}` + "\n" +
+		`{"protocol_version":3,"type":"request","request_id":"exit","command":"shutdown"}` + "\n"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var output bytes.Buffer

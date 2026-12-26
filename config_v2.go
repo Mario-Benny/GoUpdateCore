@@ -6,29 +6,31 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+
 	"path/filepath"
 	"strings"
 )
 
 type corePolicy struct {
-	DefaultThreads    int
-	MaxThreads        int
-	Retries           int
-	MaxSize           int64
-	StrictType        bool
-	Extensions        []string
-	HTTPS             bool
-	SHARequired       bool
-	VerifyETag        bool
-	SignatureRequired bool
-	AllowPrivate      bool
-	Hosts             []any
-	ClearState        bool
-	ClearLogs         bool
-	ClearTemp         bool
-	AutoCheck         bool
-	AutoDownload      bool
+	DefaultThreads                                            int
+	MaxThreads                                                int
+	Retries                                                   int
+	MaxSize                                                   int64
+	Log                                                       logPolicy
+	Heartbeat, WriteTimeout, Connect, Header, Metadata, Stall int
+	Agent                                                     string
+	Sidecar                                                   bool
+	HTTPS                                                     bool
+	SHARequired                                               bool
+	VerifyETag                                                bool
+	SignatureRequired                                         bool
+	AllowPrivate                                              bool
+	Hosts                                                     []any
+	ClearState                                                bool
+
+	ClearTemp    bool
+	AutoCheck    bool
+	AutoDownload bool
 }
 
 type taskParams struct {
@@ -50,25 +52,24 @@ type taskParams struct {
 func section(m map[string]any, k string) map[string]any { v, _ := m[k].(map[string]any); return v }
 func str(m map[string]any, k string) string             { v, _ := m[k].(string); return v }
 
-func load(root string) (map[string]any, map[string]any, error) { return loadConfig(root) }
 func loadConfig(root string) (map[string]any, map[string]any, error) {
 	maps := make([]map[string]any, 2)
 	for i, name := range []string{"userdata.json", "coredata.json"} {
-		b, err := os.ReadFile(filepath.Join(root, "data", name))
+		b, err := readBounded(filepath.Join(root, "data", name))
 		if err != nil {
 			return nil, nil, err
 		}
 		if err = json.Unmarshal(b, &maps[i]); err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", name, err)
 		}
-		if maps[i]["schema_version"] != float64(2) {
-			return nil, nil, fmt.Errorf("%s uses unsupported schema; schema_version 2 is required", name)
+		if maps[i]["schema_version"] != float64(configSchema) {
+			return nil, nil, fmt.Errorf("%s uses unsupported schema; requires schema_version 3", name)
 		}
 	}
 	if err := checkKeys(maps[0], "userdata", "schema_version", "defaults", "version"); err != nil {
 		return nil, nil, err
 	}
-	if err := checkKeys(maps[1], "coredata", "schema_version", "download", "security", "network", "cleanup", "update"); err != nil {
+	if err := checkKeys(maps[1], "coredata", "schema_version", "download", "security", "network", "cleanup", "update", "logging", "host"); err != nil {
 		return nil, nil, err
 	}
 	for _, entry := range []struct {
@@ -76,12 +77,14 @@ func loadConfig(root string) (map[string]any, map[string]any, error) {
 		key     string
 		allowed []string
 	}{
-		{maps[0], "defaults", []string{"url", "destination", "filename", "asset_pattern", "threads", "current_version", "target_version", "expected_sha256", "manifest_url"}},
+		{maps[0], "defaults", []string{"url", "destination", "filename", "asset_pattern", "threads", "target_version", "expected_sha256", "manifest_url"}},
 		{maps[0], "version", []string{"current_version", "latest_version", "source", "location", "json_key"}},
-		{maps[1], "download", []string{"allowed_threads", "default_threads", "max_threads", "max_concurrent_tasks", "retry_count", "max_file_size_mb", "strict_file_type", "allowed_extensions"}},
-		{maps[1], "security", []string{"require_https", "require_sha256", "verify_etag", "signature_required", "allow_private_hosts", "allowed_hosts", "trusted_manifest_keys"}},
-		{maps[1], "network", []string{"proxy_mode", "proxy_url"}},
-		{maps[1], "cleanup", []string{"clear_state_on_success", "clear_logs_on_success", "clear_temp_on_success"}},
+		{maps[1], "download", []string{"default_threads", "max_threads", "retry_count", "max_file_size_mb"}},
+		{maps[1], "security", []string{"require_https", "require_sha256", "verify_etag", "signature_required", "allow_private_hosts", "allowed_hosts", "trusted_manifest_keys", "auto_sha256"}},
+		{maps[1], "network", []string{"proxy_mode", "proxy_url", "user_agent", "connect_seconds", "header_seconds", "metadata_seconds", "stall_seconds"}},
+		{maps[1], "logging", []string{"enabled", "level", "file", "console", "max_mb", "max_files", "max_total_mb", "clear_on_success", "clear_on_failure"}},
+		{maps[1], "host", []string{"heartbeat_seconds", "write_seconds"}},
+		{maps[1], "cleanup", []string{"clear_state_on_success", "clear_temp_on_success"}},
 		{maps[1], "update", []string{"auto_check", "auto_download"}},
 	} {
 		raw, present := entry.parent[entry.key]
@@ -161,50 +164,12 @@ func parsePolicy(core map[string]any) (corePolicy, error) {
 	if p.Retries, err = configInt(d, "retry_count", 3, 0, 10); err != nil {
 		return p, err
 	}
-	maxMB, err := configInt(d, "max_file_size_mb", 2048, 1, 2048)
+	maxMB, err := configInt(d, "max_file_size_mb", 2048, 1, 1048576)
 	if err != nil {
 		return p, err
 	}
 	p.MaxSize = int64(maxMB) * 1024 * 1024
-	// Legacy schema-2 files may contain the old fixed-value key. The runtime
-	// remains single-download per data root; values above one are rejected.
-	if _, err := configInt(d, "max_concurrent_tasks", 1, 1, 1); err != nil {
-		return p, err
-	}
-	if p.StrictType, err = configBool(d, "strict_file_type", true); err != nil {
-		return p, err
-	}
-	p.Extensions = append([]string(nil), defaultExtensions...)
-	if raw, present := d["allowed_extensions"]; present {
-		values, ok := raw.([]any)
-		if !ok || (len(values) == 0 && p.StrictType) {
-			return p, errors.New("allowed_extensions must be a nonempty array")
-		}
-		p.Extensions = nil
-		for _, v := range values {
-			name, ok := v.(string)
-			if !ok || len(name) < 2 || name[0] != '.' || strings.ContainsAny(name, `\/:*?"<>| `) {
-				return p, errors.New("invalid allowed extension")
-			}
-			p.Extensions = append(p.Extensions, strings.ToLower(name))
-		}
-	}
 	p.MaxThreads = 32
-	if raw, present := d["allowed_threads"]; present {
-		values, ok := raw.([]any)
-		if !ok || len(values) == 0 {
-			return p, errors.New("allowed_threads must be a nonempty array")
-		}
-		legacyMax := 0
-		for _, v := range values {
-			n, ok := v.(float64)
-			if !ok || n != float64(int(n)) || n < 1 || n > 64 {
-				return p, errors.New("invalid legacy allowed_threads")
-			}
-			legacyMax = max(legacyMax, int(n))
-		}
-		p.MaxThreads = legacyMax
-	}
 	if p.MaxThreads, err = configInt(d, "max_threads", p.MaxThreads, 1, 64); err != nil {
 		return p, err
 	}
@@ -262,9 +227,6 @@ func parsePolicy(core map[string]any) (corePolicy, error) {
 	if p.ClearState, err = configBool(cleanup, "clear_state_on_success", true); err != nil {
 		return p, err
 	}
-	if p.ClearLogs, err = configBool(cleanup, "clear_logs_on_success", true); err != nil {
-		return p, err
-	}
 	if p.ClearTemp, err = configBool(cleanup, "clear_temp_on_success", true); err != nil {
 		return p, err
 	}
@@ -272,6 +234,42 @@ func parsePolicy(core map[string]any) (corePolicy, error) {
 		return p, err
 	}
 	if p.AutoDownload, err = configBool(section(core, "update"), "auto_download", false); err != nil {
+		return p, err
+	}
+	p.Log = defaultLog()
+	l, n, h := section(core, "logging"), section(core, "network"), section(core, "host")
+	for key, dst := range map[string]*bool{"enabled": &p.Log.Enabled, "file": &p.Log.File, "console": &p.Log.Console, "clear_on_success": &p.Log.ClearOK, "clear_on_failure": &p.Log.ClearFail} {
+		if *dst, err = configBool(l, key, *dst); err != nil {
+			return p, err
+		}
+	}
+	if _, ok := l["level"]; ok {
+		p.Log.Level = str(l, "level")
+		if levels[p.Log.Level] == 0 {
+			return p, errors.New("invalid log level")
+		}
+	}
+	var mb, totalMB int
+	for _, x := range []struct {
+		m           map[string]any
+		k           string
+		ptr         *int
+		def, lo, hi int
+	}{
+		{l, "max_mb", &mb, 10, 1, 1024}, {l, "max_files", &p.Log.Count, 5, 1, 100}, {l, "max_total_mb", &totalMB, 100, 1, 10240}, {h, "heartbeat_seconds", &p.Heartbeat, 0, 0, 3600}, {h, "write_seconds", &p.WriteTimeout, 5, 1, 120}, {n, "connect_seconds", &p.Connect, 10, 1, 600}, {n, "header_seconds", &p.Header, 15, 1, 600}, {n, "metadata_seconds", &p.Metadata, 30, 1, 600}, {n, "stall_seconds", &p.Stall, 15, 1, 600}} {
+		if *x.ptr, err = configInt(x.m, x.k, x.def, x.lo, x.hi); err != nil {
+			return p, err
+		}
+	}
+	p.Log.Bytes = int64(mb) << 20
+	p.Log.TotalBytes = int64(totalMB) << 20
+	if p.Agent, err = optionalString(n, "user_agent"); err != nil || len(p.Agent) > 256 || strings.IndexFunc(p.Agent, func(r rune) bool { return r < 32 || r > 126 }) >= 0 {
+		return p, errors.New("invalid user_agent")
+	}
+	if p.Agent == "" {
+		p.Agent = "GoUpdateCore/" + version
+	}
+	if p.Sidecar, err = configBool(s, "auto_sha256", false); err != nil {
 		return p, err
 	}
 	return p, nil
@@ -289,6 +287,9 @@ func optionalString(m map[string]any, key string) (string, error) {
 }
 func resolveParams(user, explicit map[string]any, p corePolicy) (taskParams, error) {
 	var out taskParams
+	if err := checkKeys(explicit, "task", "url", "destination", "filename", "asset_pattern", "threads", "current_version", "target_version", "expected_sha256", "manifest_url", "latest_version", "version_source", "version_location", "version_json_key"); err != nil {
+		return out, err
+	}
 	defaults := section(user, "defaults")
 	fields := []struct {
 		key string
@@ -437,8 +438,11 @@ func resolveParams(user, explicit map[string]any, p corePolicy) (taskParams, err
 			return out, err
 		}
 	}
+	if out.URL != "" && out.ManifestURL != "" {
+		return out, errors.New("choose URL or manifest_url")
+	}
 	if out.Destination != "" {
-		if !filepath.IsAbs(out.Destination) && (filepath.VolumeName(out.Destination) != "" || filepath.Clean(out.Destination) == ".." || strings.HasPrefix(filepath.Clean(out.Destination), ".."+string(filepath.Separator))) {
+		if !filepath.IsAbs(out.Destination) && (strings.HasPrefix(out.Destination, `..\\`) || filepath.VolumeName(out.Destination) != "" || filepath.Clean(out.Destination) == ".." || strings.HasPrefix(filepath.Clean(out.Destination), ".."+string(filepath.Separator))) {
 			return out, errors.New("destination escapes data root")
 		}
 	}

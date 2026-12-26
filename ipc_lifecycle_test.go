@@ -19,17 +19,17 @@ import (
 	"time"
 )
 
-type autoIPCHarness struct {
+type ipcV21Harness struct {
 	input *io.PipeWriter
 	lines chan map[string]any
 	done  chan struct{}
 }
 
-func startAutoIPC(t *testing.T, root string) *autoIPCHarness {
+func startV21IPC(t *testing.T, root string) *ipcV21Harness {
 	t.Helper()
 	inReader, inWriter := io.Pipe()
 	outReader, outWriter := io.Pipe()
-	h := &autoIPCHarness{input: inWriter, lines: make(chan map[string]any, 256), done: make(chan struct{})}
+	h := &ipcV21Harness{input: inWriter, lines: make(chan map[string]any, 256), done: make(chan struct{})}
 	go func() {
 		(&ipcServer{root: root, in: inReader, out: outWriter, startup: true}).serve()
 		outWriter.Close()
@@ -47,15 +47,15 @@ func startAutoIPC(t *testing.T, root string) *autoIPCHarness {
 	return h
 }
 
-func (h *autoIPCHarness) send(t *testing.T, id, command string, params map[string]any) {
+func (h *ipcV21Harness) send(t *testing.T, id, command string, params map[string]any) {
 	t.Helper()
-	line, _ := json.Marshal(map[string]any{"protocol_version": 2, "type": "request", "request_id": id, "command": command, "params": params})
+	line, _ := json.Marshal(map[string]any{"protocol_version": 3, "type": "request", "request_id": id, "command": command, "params": params})
 	if _, err := h.input.Write(append(line, '\n')); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func (h *autoIPCHarness) until(t *testing.T, predicate func(map[string]any) bool) map[string]any {
+func (h *ipcV21Harness) until(t *testing.T, predicate func(map[string]any) bool) map[string]any {
 	t.Helper()
 	timer := time.NewTimer(15 * time.Second)
 	defer timer.Stop()
@@ -71,7 +71,7 @@ func (h *autoIPCHarness) until(t *testing.T, predicate func(map[string]any) bool
 	}
 }
 
-func (h *autoIPCHarness) stop(t *testing.T) {
+func (h *ipcV21Harness) stop(t *testing.T) {
 	t.Helper()
 	h.send(t, "quit", "shutdown", nil)
 	h.until(t, func(v map[string]any) bool { return v["request_id"] == "quit" })
@@ -83,7 +83,7 @@ func (h *autoIPCHarness) stop(t *testing.T) {
 	}
 }
 
-func configureAutoIPC(t *testing.T, root, url, hash string, autoCheck, autoDownload bool) {
+func configureV21IPC(t *testing.T, root, url, hash string, autoCheck, autoDownload bool) {
 	t.Helper()
 	writeV2Config(t, root, url, hash)
 	for _, name := range []string{"userdata.json", "coredata.json"} {
@@ -110,8 +110,8 @@ func configureAutoIPC(t *testing.T, root, url, hash string, autoCheck, autoDownl
 	}
 }
 
-func TestAutoSwitchCombinations(t *testing.T) {
-	payload := bytes.Repeat([]byte("payload"), 4096)
+func TestV21FourAutoSwitchCombinations(t *testing.T) {
+	payload := bytes.Repeat([]byte("v0.2.1"), 4096)
 	hash := sha256.Sum256(payload)
 	var ranges atomic.Int32
 	server := rangeServer(t, payload, &ranges)
@@ -119,8 +119,8 @@ func TestAutoSwitchCombinations(t *testing.T) {
 	for _, combo := range []struct{ check, download bool }{{true, true}, {true, false}, {false, true}, {false, false}} {
 		t.Run(fmt.Sprintf("check_%v_download_%v", combo.check, combo.download), func(t *testing.T) {
 			root := t.TempDir()
-			configureAutoIPC(t, root, server.URL+"/asset.zip", hex.EncodeToString(hash[:]), combo.check, combo.download)
-			h := startAutoIPC(t, root)
+			configureV21IPC(t, root, server.URL+"/asset.zip", hex.EncodeToString(hash[:]), combo.check, combo.download)
+			h := startV21IPC(t, root)
 			ready := h.until(t, func(v map[string]any) bool { return v["event"] == "ready" })
 			if ready["data"].(map[string]any)["ready"] != true {
 				t.Fatalf("not ready: %+v", ready)
@@ -163,12 +163,12 @@ func TestAutoSwitchCombinations(t *testing.T) {
 	}
 }
 
-func TestShutdownCancelsStartupCheck(t *testing.T) {
+func TestV21ShutdownCancelsStartupCheck(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { entered <- struct{}{}; <-r.Context().Done() }))
 	defer server.Close()
 	root := t.TempDir()
-	configureAutoIPC(t, root, "", "", true, false)
+	configureV21IPC(t, root, "", "", true, false)
 	userPath := filepath.Join(root, "data", "userdata.json")
 	data, _ := os.ReadFile(userPath)
 	var user map[string]any
@@ -178,7 +178,7 @@ func TestShutdownCancelsStartupCheck(t *testing.T) {
 	version["location"] = server.URL + "/version.txt"
 	data, _ = json.Marshal(user)
 	os.WriteFile(userPath, data, 0600)
-	h := startAutoIPC(t, root)
+	h := startV21IPC(t, root)
 	h.until(t, func(v map[string]any) bool { return v["event"] == "ready" })
 	select {
 	case <-entered:
@@ -188,14 +188,14 @@ func TestShutdownCancelsStartupCheck(t *testing.T) {
 	h.stop(t)
 }
 
-func TestPlainDownloadRequiresNoVersion(t *testing.T) {
+func TestV21PlainDownloadRequiresNoVersion(t *testing.T) {
 	payload := []byte("plain download")
 	hash := sha256.Sum256(payload)
 	var requests atomic.Int32
 	server := rangeServer(t, payload, &requests)
 	defer server.Close()
 	root := t.TempDir()
-	configureAutoIPC(t, root, server.URL+"/plain.zip", hex.EncodeToString(hash[:]), false, false)
+	configureV21IPC(t, root, server.URL+"/plain.zip", hex.EncodeToString(hash[:]), false, false)
 	userPath := filepath.Join(root, "data", "userdata.json")
 	data, _ := os.ReadFile(userPath)
 	var user map[string]any
@@ -222,7 +222,7 @@ func TestPlainDownloadRequiresNoVersion(t *testing.T) {
 	}
 }
 
-func TestConcurrentChecksScheduleOneDownload(t *testing.T) {
+func TestV21ConcurrentChecksScheduleOneDownload(t *testing.T) {
 	payload := []byte("one automatic download")
 	hash := sha256.Sum256(payload)
 	entered := make(chan struct{}, 2)
@@ -253,7 +253,7 @@ func TestConcurrentChecksScheduleOneDownload(t *testing.T) {
 	}))
 	defer server.Close()
 	root := t.TempDir()
-	configureAutoIPC(t, root, server.URL+"/asset.zip", hex.EncodeToString(hash[:]), true, true)
+	configureV21IPC(t, root, server.URL+"/asset.zip", hex.EncodeToString(hash[:]), true, true)
 	path := filepath.Join(root, "data", "userdata.json")
 	b, _ := os.ReadFile(path)
 	var user map[string]any
@@ -262,7 +262,7 @@ func TestConcurrentChecksScheduleOneDownload(t *testing.T) {
 	section(user, "version")["location"] = server.URL + "/version.txt"
 	b, _ = json.Marshal(user)
 	os.WriteFile(path, b, 0600)
-	h := startAutoIPC(t, root)
+	h := startV21IPC(t, root)
 	h.until(t, func(v map[string]any) bool { return v["event"] == "ready" })
 	h.send(t, "manual", "check", nil)
 	for i := 0; i < 2; i++ {
@@ -297,7 +297,7 @@ func TestConcurrentChecksScheduleOneDownload(t *testing.T) {
 	h.stop(t)
 }
 
-func TestAutoDownloadSkipsBusyTask(t *testing.T) {
+func TestV21AutoDownloadSkipsBusyTask(t *testing.T) {
 	payload := []byte("blocked download")
 	hash := sha256.Sum256(payload)
 	started := make(chan struct{}, 1)
@@ -318,8 +318,8 @@ func TestAutoDownloadSkipsBusyTask(t *testing.T) {
 	}))
 	defer server.Close()
 	root := t.TempDir()
-	configureAutoIPC(t, root, server.URL+"/asset.zip", hex.EncodeToString(hash[:]), false, true)
-	h := startAutoIPC(t, root)
+	configureV21IPC(t, root, server.URL+"/asset.zip", hex.EncodeToString(hash[:]), false, true)
+	h := startV21IPC(t, root)
 	h.until(t, func(v map[string]any) bool { return v["event"] == "ready" })
 	h.send(t, "download", "download", nil)
 	accepted := h.until(t, func(v map[string]any) bool { return v["request_id"] == "download" })

@@ -1,86 +1,44 @@
-# Configuration (schema 2)
+# GoUpdateCore 1.1.0 configuration
 
-## 1.0.0 version and update settings
+Both UTF-8 JSON objects require schema_version 3. Each is limited to 1 MiB. Unknown fields, invalid types and out-of-range settings fail validation. Use init in a fresh data root, copy reviewed values and run validate. init never overwrites files. There is no v2 importer. The download state and resume formats have independent versions.
 
-Existing schema-2 files remain readable. New `init` templates add a `version` object to `userdata.json` and an `update` object to `coredata.json`; neither file is overwritten by `init`. For existing data roots, add these objects manually when needed:
+## data/userdata.json
 
-```json
-"version": {"current_version":"1.2.0","latest_version":"1.3.0","source":"manual","location":"","json_key":"version"}
-```
+| Section | Keys and defaults |
+| --- | --- |
+| defaults | url or manifest_url (mutually exclusive), destination (download directory), filename, asset_pattern (one GitHub asset glob), target_version (Release tag or manual fallback), expected_sha256 (64 hexadecimal characters). Strings default to empty. |
+| defaults.threads | Optional integer from 1 to download.max_threads. Omit to inherit the core default. |
+| version | current_version, latest_version, location (empty strings), source (manual), json_key (version). |
 
-`source` is `manual`, `json`, `txt`, or `github_release`. JSON/TXT `location` may be an absolute file path, a path relative to `--data-root`, or an HTTP(S) URL subject to the same allowlist, proxy, redirect and timeout policy as other metadata. JSON `json_key` supports dotted nested keys such as `application.latest_version`. TXT accepts a UTF-8 BOM and surrounding whitespace. Local and remote version responses are capped at 64 KiB. For `github_release`, `location` is a GitHub Release page/latest/API URL; the Release tag supplies the latest version. When it also supplies a unique download asset, one metadata result is reused. An ambiguous asset still allows a version result with a reason, but cannot trigger automatic download. Existing `defaults.current_version` and `defaults.target_version` remain readable; `version.current_version` takes precedence over the old default, while explicit CLI/IPC values take highest precedence. Invalid or incomplete versions yield `unknown`, and file/network/JSON failures yield `check_failed`.
+Explicit task fields override user settings. Changing url, target_version, asset_pattern or manifest_url clears the inherited digest. Supply the digest again for the new resource. CLI uses hyphens for underscores. The version group maps to current_version, latest_version, version_source, version_location and version_json_key on the wire.
 
-```json
-"update": {"auto_check":true,"auto_download":false}
-```
+## data/coredata.json
 
-`auto_check` runs once, asynchronously, after the IPC service emits its `ready` event. It does not run for CLI `init`, `validate`, `version`, `clean`, or help. `auto_download` applies to an automatic or manual check that confirms `update_available` and resolves one asset. Busy or duplicate downloads are skipped, never queued or counted as success. Both switches can be false for plain download-engine use. An explicit `download` remains version-independent. CLI/IPC overrides include `latest_version`, `version_source`, `version_location`, and `version_json_key` in addition to the existing fields. Overrides never write back to userdata.
+| Section | Keys and defaults |
+| --- | --- |
+| update | auto_check true starts one check after IPC ready. auto_download false. If enabled, a manual or startup check with update_available and one resolved resource can download. A busy or duplicate automatic task is skipped. Both switches may be false. |
+| download | max_threads 32 (1–64), default_threads 4 (1 through max, default reduced if max is lower), retry_count 3 (0–10 extra attempts), max_file_size_mb 2048 (1–1048576 MiB). One active transfer per root. |
+| security | require_https true, require_sha256 false, auto_sha256 false (probe direct URL plus .sha256), verify_etag true, signature_required false (manifest only), allow_private_hosts false, allowed_hosts [] (exact host names, include redirect hosts), trusted_manifest_keys {} (key ID to Base64 Ed25519 public key of 32 bytes). |
+| network | proxy_mode system, proxy_url empty, user_agent empty (GoUpdateCore/1.1.0). connect_seconds 10, header_seconds 15, metadata_seconds 30, stall_seconds 15. Each integer 1–600. |
+| host | heartbeat_seconds 0 (disabled, 0–3600), write_seconds 5 (1–120). IPC only. |
+| logging | enabled true, level INFO, file true, console false, max_mb 10 (1–1024), max_files 5 (1–100), max_total_mb 100 (1–10240), clear_on_success true, clear_on_failure false. See [CSV specification](LOGGING_SPEC.md). |
+| cleanup | clear_state_on_success true, clear_temp_on_success true. Cancelled and failed transfers retain recovery data. |
 
-For unknown-length HTTP(S) direct responses, 1.0.0 uses a capped single-connection stream and restarts from byte zero after interruption. The Range engine remains the path for resources with a known size. Without an expected digest, a formally completed chunked response cannot prove publisher intent; set `require_sha256=true` and provide a trusted expected digest when authenticity is required.
+## Version and notes
 
-`GoUpdateCore.exe init --data-root <root>` creates `data/userdata.json` and `data/coredata.json` only if absent. It also creates `download/temp/`; it never overwrites an existing file. Run `validate` offline after editing. A blank default URL is allowed. `download` needs a URL or manifest URL; `check` can also operate with version information alone. Legacy schema-1 configuration is rejected with a migration error and is never silently rewritten.
+manual uses latest_version or target_version. json and txt accept an explicit local path or a URL. Relative paths start at the data root. The UTF-8 file is limited to 64 KiB. A BOM is accepted. JSON keys may be dotted. github_release uses a GitHub Release page or API URL in location or url. The tag supplies the version. Ambiguous assets prevent automatic download.
 
-## User defaults
+Trim whitespace and one optional v/V. Compare up to 64 decimal components left to right, treating absent components as zero. Leading zeroes are insignificant. Input is capped at 256 bytes. Alpha, Beta and RC are case insensitive and precede stable releases in that order. An optional numeric suffix sorts numerically. A valid +build suffix is ignored. Unknown labels yield unknown. Results are ahead, up_to_date, update_available, unknown or check_failed.
 
-`userdata.json` holds parameters for a typical command:
+GitHub metadata is capped at 2 MiB. Notes come from the same response, may be absent and are truncated to a valid UTF-8 prefix of at most 64 KiB. GitHub Markdown is unsigned. A manifest may contain top-level release_notes as plain text. Only signed and successfully verified content may have notes_verified true. Treat all text as untrusted, including verified notes.
 
-```json
-{
-  "schema_version": 2,
-  "defaults": {
-    "url": "https://example.com/resource.zip",
-    "destination": "",
-    "filename": "",
-    "asset_pattern": "",
-    "threads": 4,
-    "current_version": "",
-    "target_version": "",
-    "expected_sha256": "",
-    "manifest_url": ""
-  }
-}
-```
+## Network and verification
 
-Priority is explicit CLI/IPC parameter, then matching `defaults` value, then built-in default. An empty destination uses `<root>/download`; a relative destination is based on the data root, not the process working directory. When a caller explicitly changes URL, target version, asset pattern or manifest URL without an explicit `expected_sha256`, the default hash is discarded so it cannot be applied to another resource. A changed destination or thread count does not change resource identity. An explicit hash must be 64 hexadecimal characters.
+Direct mode skips proxies. Custom accepts HTTP, HTTPS or SOCKS5 proxy_url. System uses scheme-specific environment variables, then ALL_PROXY, then another configured HTTP(S) variable. Uppercase takes priority within each pair. Windows falls back to the current user's Internet Settings registry values. PAC execution is unsupported. Linux and macOS use environment variables only. This resolver does not use NO_PROXY. An explicit proxy is a trusted network boundary and may resolve remote DNS itself. Use direct mode for local destination-IP enforcement.
 
-`--url`, `--destination`, `--filename`, `--asset-pattern`, `--threads`, `--current-version`, `--target-version`, `--expected-sha256` and `--manifest-url` map to the matching IPC parameter names with underscores. For a signed manifest, specify `manifest_url` and leave `url` empty; an explicit CLI/IPC URL supersedes a default manifest URL and vice versa.
+Every redirect is checked. GitHub API redirects are refused. Metadata requests have an overall deadline. Downloads use connection, TLS, header and socket idle limits. Retryable failures use cancellable exponential backoff capped at 60 seconds, including bounded Retry-After and quota reset hints. An ordinary 403 is permanent.
 
-## Core policy
-
-`coredata.json` holds policy, not the current resource's URL or expected hash. Important keys and defaults:
-
-| Section/key | Default | Meaning |
-| --- | --- | --- |
-| `download.default_threads` | `4` | Used when userdata and request omit threads |
-| `download.max_threads` | `32` | Configurable cap 1–64 for one file |
-| `download.allowed_threads` | legacy | Old array maximum is migration cap unless max_threads is set; listed values no longer restrict selection |
-| `download.max_concurrent_tasks` | legacy `1` only | New templates omit it. One active download per data root is fixed by design; old `1` remains readable and other values are rejected. |
-| `download.retry_count` | `3` | Retries after the initial transfer attempt, range 0–10 |
-| `download.max_file_size_mb` | `2048` | Maximum accepted advertised resource size |
-| `download.strict_file_type` | `true` | Apply extension allowlist |
-| `download.allowed_extensions` | exe, msi, msix, msixbundle, app, dmg, pkg, apk, deb, rpm, appimage, zip, 7z, tar.gz | Case-insensitive suffixes, including multi-part suffixes |
-| `security.require_https` | `true` | Reject HTTP when true; other schemes are always rejected |
-| `security.require_sha256` | `false` | Require a trusted expected digest when true |
-| `security.verify_etag` | `true` | ETag-based resume identity; when false, unproven old parts restart from zero |
-| `security.signature_required` | `false` | Require valid Ed25519 signature for a manifest |
-| `security.allowed_hosts` | `[]` | Exact hostname allowlist; an empty list does not authorize network access |
-| `security.allow_private_hosts` | `false` | Explicitly permit private/loopback IP URLs for controlled local sources |
-| `security.trusted_manifest_keys` | `{}` | External Ed25519 public keys, base64 encoded |
-| `network.proxy_mode` | `system` | `direct`, `system`, or `custom` |
-| `network.proxy_url` | empty | Required for custom mode |
-| `cleanup.clear_state_on_success` | `true` | Remove completed `download/state.json` after result is retained for the caller |
-| `cleanup.clear_logs_on_success` | `true` | Remove this task's log after success |
-| `cleanup.clear_temp_on_success` | `true` | Remove this task's parts and resume metadata after success |
-
-If `require_sha256=false`, a supplied expected digest is still enforced. Every completed resource has its length checked and its actual SHA-256 calculated. Extension filtering is a file selection rule, not proof that the content is safe. Disabling ETag verification never permits blind mixing of old parts. `signature_required` affects only manifest sources; unsigned direct URLs remain direct URLs, and a present but invalid manifest signature is rejected even if signatures are optional.
-
-Metadata clients have a 30-second whole-request timeout. Connection and TLS handshake limits are 10 seconds each, response-header timeout is 15 seconds, and download idle-read stall is 15 seconds. Large downloads have no whole-transfer deadline; they remain cancellable. Proxy credentials are never printed to IPC stdout. PAC is not executed.
-
-The default file type list can be edited; `strict_file_type=false` accepts other single-file formats while still rejecting dangerous names, path traversal, symlinked cache directories, size mismatch and output conflicts. The host allowlist and every redirect hop are checked independently. For local HTTP testing, explicitly set `require_https=false`, `allow_private_hosts=true` and allowlist the local hostname. Do not use that policy for public production downloads.
-
-## Legacy configuration migration
-
-Create schema-2 configuration in a new data root or save a separate copy of schema-1 files before editing. `init` will not overwrite existing legacy files, and `validate` will report the unsupported schema. Remove the old `installer`, `restart`, `application`, `update_source` and `interface` sections from user configuration; move relevant URL, version, asset pattern and hash values into `defaults`. Keep network and trust policy in `coredata.json`. The old signed-manifest JSON wire format still uses `installer` as the asset field, solely for signature compatibility.
+Explicit direct hashes take precedence. With auto_sha256, a missing direct sidecar (404) is allowed only when hashes are optional. Other sidecar errors fail. GitHub uses an exact matching sidecar or a unique fallback from the same Release. Conflicting hashes fail. Manifest schema 1 uses version and installer fields name, url, size and sha256. The signature object carries algorithm ed25519, key_id and Base64 value. Sign compact sorted UTF-8 JSON excluding signature. A present invalid signature always fails. A computed hash alone does not authenticate the source.
 
 
-For one file, connection count resolves in this order: explicit CLI/IPC threads, userdata.defaults.threads, coredata.download.default_threads (4). All are integers from 1 through max_threads; the implementation hard cap is 64. --threads 8, 12, 16, 24 and 32 are ordinary values. Small files and servers without Range support can reduce actual_threads, with downgrade_reason in the result. Changing the connection count invalidates incompatible resume part boundaries and reports resume_reset_reason. Connection count does not change the one-active-download-task limit per data root.
+The global logging.max_total_mb budget is best effort. Live sessions may temporarily exceed it. See [retention and recovery](LOGGING_SPEC.md). Automatic direct sidecar lookup starts at the resource URL plus .sha256. CDN redirects must pass the same per-hop host and transport checks.

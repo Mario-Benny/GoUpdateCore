@@ -6,14 +6,19 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
+	"sync"
+	"time"
 )
 
-const version = "1.0.0"
+const version = "1.1.0"
 
 func main() {
+	defer flushLogs()
 	rootFlag := flag.String("data-root", "", "data root")
+	pid := flag.Int("host-pid", 0, "optional trusted host PID")
 	stdio := flag.Bool("stdio", false, "JSON Lines IPC")
 	urlFlag := flag.String("url", "", "resource URL")
 	destinationFlag := flag.String("destination", "", "output directory")
@@ -48,7 +53,14 @@ func main() {
 		failCLI(root, err)
 	}
 	if *stdio || len(args) > 0 && args[0] == "serve" {
-		serve(root)
+		s := ipcServer{root: root, in: os.Stdin, out: os.Stdout, startup: true, hostPID: *pid}
+		s.serve()
+		if s.exit == "config_error" {
+			os.Exit(2)
+		}
+		if s.exit != "shutdown" {
+			os.Exit(4)
+		}
 		return
 	}
 	explicit := map[string]any{}
@@ -97,6 +109,10 @@ func main() {
 		if err != nil {
 			failCLI(root, err)
 		}
+		progress, stage := cliProgress(os.Stderr)
+		tr := trace{root: root, p: policy.Log}
+		tr.emit("INFO", "core_started", "", nil)
+		defer tr.emit("INFO", "core_stopped", "", nil)
 		if args[0] == "check" {
 			checked, err := runVersionCheck(context.Background(), root, params, core, policy)
 			if err != nil {
@@ -104,30 +120,40 @@ func main() {
 			}
 			if policy.AutoDownload && checked.Status == "update_available" && checked.Resource != nil {
 				checked.DownloadAttempted = true
-				downloaded, downloadErr := runDownloadTaskResolved(context.Background(), root, params, core, policy, "", checked.Resource, nil, func(status string, _, _ int64) {
+				downloaded, downloadErr := runDownloadTaskResolved(context.Background(), root, params, core, policy, "", checked.Resource, progress, func(status string, d, n int64) {
+					stage(status, d, n)
 					if status == "download_started" {
 						checked.DownloadStarted = true
 					}
 				})
 				if downloadErr != nil {
-					checked.DownloadError = downloadErr.Error()
+					checked.Error = diagnostic(downloadErr)
+					checked.DownloadError = checked.Error["message"].(string)
 				} else {
 					checked.DownloadResult = &downloaded
 				}
 			}
 			writeJSON(checked)
 		} else {
-			result, err := runDownloadTask(context.Background(), root, params, core, policy, "", nil, nil)
+			result, err := runDownloadTask(context.Background(), root, params, core, policy, "", progress, stage)
 			if err != nil {
 				failCLI(root, err)
 			}
 			writeJSON(result)
 		}
 	case "clean":
+		_, cfg, e := loadConfig(root)
+		if e != nil {
+			failCLI(root, e)
+		}
+		p, _ := parsePolicy(cfg)
+		tr := trace{root: root, p: p.Log}
+		tr.emit("INFO", "cache_clean_requested", "", nil)
 		result, err := runClean(root, *allFlag, *dryFlag)
 		if err != nil {
 			failCLI(root, err)
 		}
+		tr.emit("INFO", "cache_clean_completed", "", nil)
 		writeJSON(result)
 	default:
 		failCLI(root, errors.New("unknown command"))
@@ -135,24 +161,23 @@ func main() {
 }
 
 func failCLI(root string, err error) {
-	if root != "" {
-		code := "CLIError"
-		for _, arg := range os.Args[1:] {
-			switch arg {
-			case "validate":
-				code = "ValidateError"
-			case "clean":
-				code = "CleanError"
-			case "check":
-				code = "CheckError"
-			case "download":
-				code = "DownloadError"
-			}
-		}
-		logRuntime(root, "cli_error", code)
+	d := diagnostic(err)
+	p := defaultLog()
+	if _, c, e := loadConfig(root); e == nil {
+		policy, _ := parsePolicy(c)
+		p = policy.Log
 	}
-	fmt.Fprintln(os.Stderr, err)
-	os.Exit(2)
+	trace{root: root, p: p}.emit("ERROR", "cli_error", d["code"].(string), d)
+	flushLogs()
+	_ = json.NewEncoder(os.Stderr).Encode(d)
+	switch d["category"] {
+	case "busy":
+		os.Exit(3)
+	case "config":
+		os.Exit(2)
+	default:
+		os.Exit(1)
+	}
 }
 func writeJSON(v any) {
 	b, err := json.Marshal(v)
@@ -164,7 +189,7 @@ func writeJSON(v any) {
 }
 
 func reorderFlags(args []string) []string {
-	valued := map[string]bool{"--data-root": true, "--url": true, "--destination": true, "--filename": true,
+	valued := map[string]bool{"--host-pid": true, "--data-root": true, "--url": true, "--destination": true, "--filename": true,
 		"--asset-pattern": true, "--threads": true, "--current-version": true, "--target-version": true,
 		"--expected-sha256": true, "--manifest-url": true, "--latest-version": true,
 		"--version-source": true, "--version-location": true, "--version-json-key": true}
@@ -188,4 +213,34 @@ func reorderFlags(args []string) []string {
 		}
 	}
 	return append(flags, rest...)
+}
+
+func cliProgress(w io.Writer) (progressFn, downloadStageFn) {
+	var mu sync.Mutex
+	var last time.Time
+	var prev int64
+	stage := func(s string, d, n int64) {
+		mu.Lock()
+		defer mu.Unlock()
+		now := time.Now()
+		if s == "download_progress" && now.Sub(last) < 250*time.Millisecond && d != n {
+			return
+		}
+		pct, total, eta, speed := "?", "?", "?", "?"
+		if n > 0 {
+			pct = fmt.Sprintf("%.1f%%", 100*float64(d)/float64(n))
+			total = fmt.Sprint(n)
+		}
+		if !last.IsZero() && d > prev && now.After(last) {
+			rate := float64(d-prev) / now.Sub(last).Seconds()
+			speed = fmt.Sprintf("%.0f", rate)
+			if n >= d {
+				eta = fmt.Sprintf("%.1fs", float64(n-d)/rate)
+			}
+		}
+		fmt.Fprintf(w, "%s %s %d/%s bytes %s B/s ETA %s\n", s, pct, d, total, speed, eta)
+		last = now
+		prev = d
+	}
+	return func(d, n int64) { stage("download_progress", d, n) }, stage
 }

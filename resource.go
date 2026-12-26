@@ -10,21 +10,49 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"path"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
+type releaseDetails struct {
+	Name      string `json:"release_name"`
+	Tag       string `json:"release_tag"`
+	Notes     string `json:"release_notes"`
+	Published string `json:"published_at"`
+	Page      string `json:"release_url"`
+	Format    string `json:"notes_format"`
+	Verified  bool   `json:"notes_verified"`
+	Truncated bool   `json:"notes_truncated"`
+}
+
+func boundedNotes(s string) (string, bool) {
+	if len(s) <= 65536 {
+		return s, false
+	}
+	s = s[:65536]
+	for !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s, true
+}
+
 type resourceInfo struct {
-	Name           string `json:"filename"`
-	URL            string `json:"url"`
-	Size           int64  `json:"size"`
-	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
-	Source         string `json:"source"`
-	Version        string `json:"version,omitempty"`
+	Release        *releaseDetails `json:"release,omitempty"`
+	HashSource     string          `json:"hash_source"`
+	Signed         bool            `json:"signature_verified"`
+	Key            string          `json:"trusted_key_id,omitempty"`
+	Name           string          `json:"filename"`
+	URL            string          `json:"url"`
+	Size           int64           `json:"size"`
+	ExpectedSHA256 string          `json:"expected_sha256,omitempty"`
+	Source         string          `json:"source"`
+	Version        string          `json:"version,omitempty"`
 }
 
 var metadataClientFactory = secureClient
@@ -53,7 +81,7 @@ func fetchContext(ctx context.Context, raw string, hosts []any, limit int64, cor
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, responseError(resp)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
@@ -80,14 +108,24 @@ func resolveResource(ctx context.Context, params taskParams, core map[string]any
 	if err := safeURLPolicy(params.URL, policy.Hosts, policy.HTTPS, policy.AllowPrivate); err != nil {
 		return resourceInfo{}, err
 	}
-	size, err := probeSize(ctx, params.URL, core, policy)
+	var disposition string
+	size, err := probeSize(ctx, params.URL, core, policy, &disposition)
 	if err != nil {
 		return resourceInfo{}, err
 	}
 	parsed, _ := url.Parse(params.URL)
 	name := params.Filename
 	if name == "" {
-		name, err = url.PathUnescape(path.Base(parsed.Path))
+		if disposition != "" {
+			_, m, e := mime.ParseMediaType(disposition)
+			if e != nil {
+				return resourceInfo{}, errors.New("invalid Content-Disposition")
+			}
+			name = m["filename"]
+		}
+		if name == "" {
+			name, err = url.PathUnescape(path.Base(parsed.EscapedPath()))
+		}
 		if err != nil {
 			return resourceInfo{}, err
 		}
@@ -95,13 +133,32 @@ func resolveResource(ctx context.Context, params taskParams, core map[string]any
 	if err = validResourceName(name, policy); err != nil {
 		return resourceInfo{}, err
 	}
+	origin := "computed"
+	if params.ExpectedSHA256 != "" {
+		origin = "explicit"
+	} else if policy.Sidecar {
+		side := *parsed
+		side.Path += ".sha256"
+		side.RawPath = ""
+		raw, e := fetchContext(ctx, side.String(), policy.Hosts, 65536, core)
+		var he *httpFailure
+		if e == nil {
+			params.ExpectedSHA256, e = parseSHA256Sidecar(raw, path.Base(parsed.Path))
+			if e != nil {
+				return resourceInfo{}, e
+			}
+			origin = "sidecar"
+		} else if policy.SHARequired || !errors.As(e, &he) || he.status != 404 {
+			return resourceInfo{}, e
+		}
+	}
 	if err = validateExpectedHash(params.ExpectedSHA256, policy.SHARequired); err != nil {
 		return resourceInfo{}, err
 	}
-	return resourceInfo{Name: name, URL: params.URL, Size: size, ExpectedSHA256: strings.ToLower(params.ExpectedSHA256), Source: "direct", Version: params.TargetVersion}, nil
+	return resourceInfo{Name: name, URL: params.URL, Size: size, ExpectedSHA256: strings.ToLower(params.ExpectedSHA256), HashSource: origin, Source: "direct", Version: params.TargetVersion}, nil
 }
 
-func probeSize(ctx context.Context, raw string, core map[string]any, policy corePolicy) (int64, error) {
+func probeSize(ctx context.Context, raw string, core map[string]any, policy corePolicy, disp ...*string) (int64, error) {
 	client, err := metadataClientFactory(core, policy.Hosts)
 	if err != nil {
 		return 0, err
@@ -114,6 +171,9 @@ func probeSize(ctx context.Context, raw string, core map[string]any, policy core
 	resp, err := client.Do(req)
 	if err == nil {
 		resp.Body.Close()
+		if len(disp) > 0 && resp.StatusCode == 200 {
+			*disp[0] = resp.Header.Get("Content-Disposition")
+		}
 		if resp.StatusCode == 200 && resp.ContentLength > 0 && resp.ContentLength <= policy.MaxSize {
 			return resp.ContentLength, nil
 		}
@@ -132,6 +192,9 @@ func probeSize(ctx context.Context, raw string, core map[string]any, policy core
 		return 0, err
 	}
 	defer resp.Body.Close()
+	if len(disp) > 0 && resp.Header.Get("Content-Disposition") != "" {
+		*disp[0] = resp.Header.Get("Content-Disposition")
+	}
 	var size int64
 	if resp.StatusCode == 206 {
 		match := contentRangeTotal.FindStringSubmatch(resp.Header.Get("Content-Range"))
@@ -150,7 +213,7 @@ func probeSize(ctx context.Context, raw string, core map[string]any, policy core
 		}
 	}
 	if resp.StatusCode != 200 && resp.StatusCode != 206 {
-		return 0, fmt.Errorf("resource metadata HTTP %d", resp.StatusCode)
+		return 0, responseError(resp)
 	}
 	if size <= 0 || size > policy.MaxSize {
 		return 0, errors.New("invalid or oversized resource length")
@@ -168,6 +231,9 @@ func resolveManifest(ctx context.Context, params taskParams, core map[string]any
 	decoder.UseNumber()
 	if err = decoder.Decode(&doc); err != nil {
 		return resourceInfo{}, err
+	}
+	if !json.Valid(raw) || !utf8.Valid(raw) {
+		return resourceInfo{}, errors.New("invalid manifest JSON")
 	}
 	if fmt.Sprint(doc["schema_version"]) != "1" {
 		return resourceInfo{}, errors.New("invalid manifest schema")
@@ -209,7 +275,7 @@ func resolveManifest(ctx context.Context, params taskParams, core map[string]any
 		return resourceInfo{}, err
 	}
 	size, ok := number(item["size"])
-	if !ok || size > policy.MaxSize {
+	if !ok || size <= 0 || size > policy.MaxSize {
 		return resourceInfo{}, errors.New("invalid manifest asset size")
 	}
 	hash := str(item, "sha256")
@@ -222,7 +288,16 @@ func resolveManifest(ctx context.Context, params taskParams, core map[string]any
 	if err = validateExpectedHash(hash, policy.SHARequired); err != nil {
 		return resourceInfo{}, err
 	}
-	return resourceInfo{Name: name, URL: sourceURL, Size: size, ExpectedSHA256: strings.ToLower(hash), Source: "manifest", Version: str(doc, "version")}, nil
+	notes, truncated := boundedNotes(str(doc, "release_notes"))
+	source := "computed"
+	if hash != "" {
+		source = "manifest"
+	}
+	if params.ExpectedSHA256 != "" {
+		source = "explicit"
+	}
+	tracing(ctx).emit("INFO", "signature_checked", "", map[string]any{"detail": hasSig})
+	return resourceInfo{HashSource: source, Signed: hasSig, Key: str(sig, "key_id"), Release: &releaseDetails{Notes: notes, Truncated: truncated, Format: "plain", Verified: hasSig && notes != ""}, Name: name, URL: sourceURL, Size: size, ExpectedSHA256: strings.ToLower(hash), Source: "manifest", Version: str(doc, "version")}, nil
 }
 
 func validateExpectedHash(hash string, required bool) error {

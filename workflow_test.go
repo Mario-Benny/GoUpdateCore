@@ -66,7 +66,7 @@ func rangeServer(t *testing.T, payload []byte, requests *atomic.Int32) *httptest
 		_, _ = w.Write(payload)
 	}))
 }
-func TestDownload32AndResult(t *testing.T) {
+func TestV2Download32AndResult(t *testing.T) {
 	payload := bytes.Repeat([]byte("0123456789abcdef"), 512*1024)
 	sum := sha256.Sum256(payload)
 	var requests atomic.Int32
@@ -112,7 +112,7 @@ func TestDownload32AndResult(t *testing.T) {
 		t.Fatal("existing output overwritten")
 	}
 }
-func TestParameterPrecedenceAndHashBinding(t *testing.T) {
+func TestV2ParameterPrecedenceAndHashBinding(t *testing.T) {
 	root := t.TempDir()
 	if _, err := initConfig(root); err != nil {
 		t.Fatal(err)
@@ -154,7 +154,7 @@ func TestParameterPrecedenceAndHashBinding(t *testing.T) {
 		t.Fatal("invalid threads accepted")
 	}
 }
-func TestOptionalHashAndFilePolicy(t *testing.T) {
+func TestV2OptionalHashAndFilePolicy(t *testing.T) {
 	payload := []byte("arbitrary binary resource")
 	var count atomic.Int32
 	server := rangeServer(t, payload, &count)
@@ -165,7 +165,6 @@ func TestOptionalHashAndFilePolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	section(core, "download")["strict_file_type"] = false
 	policy, err := parsePolicy(core)
 	if err != nil {
 		t.Fatal(err)
@@ -186,17 +185,13 @@ func TestOptionalHashAndFilePolicy(t *testing.T) {
 		t.Fatal("missing required SHA-256 accepted")
 	}
 	policy.SHARequired = false
-	policy.StrictType = true
-	if _, err = resolveResource(context.Background(), params, core, policy); err == nil {
-		t.Fatal("disallowed extension accepted")
-	}
-	policy.StrictType = false
+
 	policy.HTTPS = true
 	if _, err = resolveResource(context.Background(), params, core, policy); err == nil {
 		t.Fatal("HTTP accepted under HTTPS policy")
 	}
 }
-func TestSuccessCleanupSwitches(t *testing.T) {
+func TestV2SuccessCleanupSwitches(t *testing.T) {
 	payload := []byte("cleanup switches")
 	sum := sha256.Sum256(payload)
 	var requests atomic.Int32
@@ -212,7 +207,7 @@ func TestSuccessCleanupSwitches(t *testing.T) {
 			}
 			cleanup := section(core, "cleanup")
 			cleanup["clear_state_on_success"] = !keep
-			cleanup["clear_logs_on_success"] = !keep
+			section(core, "logging")["clear_on_success"] = !keep
 			cleanup["clear_temp_on_success"] = !keep
 			policy, err := parsePolicy(core)
 			if err != nil {
@@ -223,9 +218,9 @@ func TestSuccessCleanupSwitches(t *testing.T) {
 				t.Fatal(err)
 			}
 			id := strings.Repeat("a", 32)
-			logPath := filepath.Join(root, "logs", "task_"+id+".jsonl")
+			logPath := filepath.Join(root, "logs", logName(id))
 			if !keep {
-				logTask(root, id, "previous", "")
+				trace{root: root, id: id, p: defaultLog()}.emit("INFO", "previous", "", nil)
 			}
 			result, err := runDownloadTask(context.Background(), root, params, core, policy, id, nil, nil)
 			if err != nil {

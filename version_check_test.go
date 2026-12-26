@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-func TestSemanticVersionOrder(t *testing.T) {
+func TestV21SemanticVersionOrder(t *testing.T) {
 	for _, test := range []struct {
 		latest, current string
 		want            int
@@ -27,14 +27,14 @@ func TestSemanticVersionOrder(t *testing.T) {
 			t.Fatalf("%s vs %s: %d %v", test.latest, test.current, got, err)
 		}
 	}
-	for _, raw := range []string{"1.2", "1.2.3-01", "abc", "1.02.3"} {
+	for _, raw := range []string{"1..2", "1.2.3-01", "abc", "1.02.3-unknown"} {
 		if _, err := parseVersion(raw); err == nil {
 			t.Fatalf("invalid version accepted: %s", raw)
 		}
 	}
 }
 
-func TestManualCheckStates(t *testing.T) {
+func TestV21ManualCheckStates(t *testing.T) {
 	policy, err := parsePolicy(map[string]any{})
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +57,7 @@ func TestManualCheckStates(t *testing.T) {
 	}
 }
 
-func TestVersionFilesAndRemotePolicy(t *testing.T) {
+func TestV21VersionFilesAndRemotePolicy(t *testing.T) {
 	root := t.TempDir()
 	local := filepath.Join(root, "version.json")
 	if err := os.WriteFile(local, []byte(`{"application":{"latest_version":"v1.3.0-beta.1"}}`), 0600); err != nil {
@@ -119,8 +119,8 @@ func TestVersionFilesAndRemotePolicy(t *testing.T) {
 	}
 }
 
-func TestGitHubReleaseVersionReusesMetadata(t *testing.T) {
-	release := githubRelease{Tag: "v1.3.0", Assets: []releaseAsset{{Name: "update.zip", URL: "https://github.com/owner/repo/releases/download/v1.3.0/update.zip", Size: 5}}}
+func TestV21GitHubReleaseVersionReusesMetadata(t *testing.T) {
+	release := githubRelease{Name: "stable", Body: strings.Repeat("文", 350000), Tag: "v1.3.0", Assets: []releaseAsset{{Name: "update.zip", URL: "https://github.com/owner/repo/releases/download/v1.3.0/update.zip", Size: 5}}}
 	body, _ := json.Marshal(release)
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1); w.Write(body) }))
@@ -133,10 +133,10 @@ func TestGitHubReleaseVersionReusesMetadata(t *testing.T) {
 		return &http.Client{Transport: localAssetTransport{base: transport, target: target}}, nil
 	}
 	defer func() { metadataClientFactory = old; transport.CloseIdleConnections() }()
-	policy := corePolicy{Hosts: []any{"github.com"}, HTTPS: true, StrictType: true, Extensions: defaultExtensions, MaxSize: 1024}
+	policy := corePolicy{Hosts: []any{"github.com"}, HTTPS: true, MaxSize: 1024}
 	params := taskParams{CurrentVersion: "1.2.0", VersionSource: "github_release", VersionLocation: "https://github.com/owner/repo/releases/latest"}
 	result, err := runVersionCheck(context.Background(), t.TempDir(), params, map[string]any{}, policy)
-	if err != nil || result.Status != "update_available" || result.LatestVersion != "1.3.0" || result.Resource == nil || result.Resource.Source != "github_release" || requests.Load() != 1 {
+	if err != nil || result.Status != "update_available" || result.LatestVersion != "1.3.0" || result.Resource == nil || result.Resource.Source != "github_release" || result.Release.Name != "stable" || !result.Release.Truncated || result.Release.Verified || requests.Load() != 1 {
 		t.Fatalf("GitHub: %+v %v requests=%d", result, err, requests.Load())
 	}
 	if !strings.HasSuffix(result.Resource.URL, "/update.zip") {
@@ -144,7 +144,7 @@ func TestGitHubReleaseVersionReusesMetadata(t *testing.T) {
 	}
 }
 
-func TestGitHubVersionWithoutUniqueAsset(t *testing.T) {
+func TestV21GitHubVersionWithoutUniqueAsset(t *testing.T) {
 	release := githubRelease{Tag: "v1.3.0", Assets: []releaseAsset{
 		{Name: "windows.zip", URL: "https://github.com/owner/repo/releases/download/v1.3.0/windows.zip", Size: 5},
 		{Name: "linux.zip", URL: "https://github.com/owner/repo/releases/download/v1.3.0/linux.zip", Size: 5},
@@ -161,7 +161,7 @@ func TestGitHubVersionWithoutUniqueAsset(t *testing.T) {
 		return &http.Client{Transport: localAssetTransport{base: transport, target: target}}, nil
 	}
 	defer func() { metadataClientFactory = old; transport.CloseIdleConnections() }()
-	policy := corePolicy{Hosts: []any{"github.com"}, HTTPS: true, StrictType: true, Extensions: defaultExtensions, MaxSize: 1024, AutoDownload: true}
+	policy := corePolicy{Hosts: []any{"github.com"}, HTTPS: true, MaxSize: 1024, AutoDownload: true}
 	params := taskParams{CurrentVersion: "1.2.0", VersionSource: "github_release", VersionLocation: "https://github.com/owner/repo/releases/latest"}
 	result, err := runVersionCheck(context.Background(), t.TempDir(), params, map[string]any{}, policy)
 	if err != nil || result.Status != "update_available" || !result.UpdateAvailable || result.Resource != nil || !strings.Contains(result.Reason, "ambiguous") || requests.Load() != 1 {
@@ -169,7 +169,7 @@ func TestGitHubVersionWithoutUniqueAsset(t *testing.T) {
 	}
 }
 
-func TestConfigMigrationAndOverrides(t *testing.T) {
+func TestV21ConfigMigrationAndOverrides(t *testing.T) {
 	root := t.TempDir()
 	if _, err := initConfig(root); err != nil {
 		t.Fatal(err)

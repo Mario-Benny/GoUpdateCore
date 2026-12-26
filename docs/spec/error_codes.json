@@ -1,0 +1,176 @@
+{
+  "schema_version": 1,
+  "core_version": "1.1.0",
+  "protocol_version": 3,
+  "ipc_error_fields": {
+    "code": "string, stable diagnostic code",
+    "category": "string, one of categories",
+    "retryable": "boolean, default retry eligibility",
+    "http_status": "integer or null",
+    "message": "string, redacted human-readable detail"
+  },
+  "categories": [
+    "network", "http", "verification", "filesystem", "config", "cancelled", "busy", "internal"
+  ],
+  "exit_codes": {
+    "0": "Command completed or orderly IPC shutdown; inspect JSON result for check_failed, unknown or a failed automatic download.",
+    "1": "CLI runtime failure.",
+    "2": "Usage or configuration failure.",
+    "3": "Busy CLI operation.",
+    "4": "IPC host loss."
+  },
+  "codes": [
+    {
+      "code": "ValueError",
+      "category": "config",
+      "modules": ["config", "ipc", "version"],
+      "meaning": "Invalid frame, parameter type, task ID, URL, configuration or input constraint.",
+      "default_retryable": false,
+      "conditions": ["Malformed IPC JSON or UTF-8", "protocol_version other than 3", "request_id empty or longer than 128 bytes", "schema_version other than 3", "Unknown or out-of-range configuration fields", "Invalid task_id or command parameters"],
+      "recommended_action": "Fix the request or configuration and resubmit; do not retry unchanged input.",
+      "exit_codes": [2]
+    },
+    {
+      "code": "Busy",
+      "category": "busy",
+      "modules": ["download", "ipc", "storage"],
+      "meaning": "Another download or clean operation holds the data-root task lock.",
+      "default_retryable": true,
+      "conditions": ["Cross-process .download.lock held", "Second download or conflicting clean on the same data root"],
+      "recommended_action": "Wait for the active task to finish, then resubmit; tasks are not queued.",
+      "exit_codes": [3]
+    },
+    {
+      "code": "Cancelled",
+      "category": "cancelled",
+      "modules": ["download", "ipc"],
+      "meaning": "Task cancelled by IPC cancel, shutdown, heartbeat expiry, stdin EOF or host loss.",
+      "default_retryable": false,
+      "conditions": ["context.Canceled", "Host disconnection", "Explicit cancel request"],
+      "recommended_action": "Inspect saved state and resumable directories before resubmitting.",
+      "exit_codes": []
+    },
+    {
+      "code": "NetworkError",
+      "category": "network",
+      "modules": ["network", "download"],
+      "meaning": "DNS, connectivity, proxy, TLS, timeout or premature EOF failure.",
+      "default_retryable": true,
+      "conditions": ["net.Error timeout or temporary", "io.ErrUnexpectedEOF or io.EOF", "ECONNRESET or ECONNREFUSED", "Proxy connection failure"],
+      "recommended_action": "Check DNS, connectivity, proxy and deadlines, then retry within the retry budget.",
+      "exit_codes": [1]
+    },
+    {
+      "code": "HTTPError",
+      "category": "http",
+      "modules": ["network", "download"],
+      "meaning": "HTTP status other than success.",
+      "default_retryable": true,
+      "conditions": ["408, 500, 502, 503 or 504", "4xx other than rate-limit indicators is permanent"],
+      "recommended_action": "Inspect http_status; retry transient 408, 500, 502, 503 and 504 only within the retry budget.",
+      "exit_codes": [1]
+    },
+    {
+      "code": "RateLimited",
+      "category": "http",
+      "modules": ["network"],
+      "meaning": "HTTP 429 or 403 with Retry-After or exhausted quota indicators.",
+      "default_retryable": true,
+      "conditions": ["Status 429", "Status 403 with Retry-After or X-RateLimit-Remaining=0"],
+      "recommended_action": "Honor the bounded backoff, including Retry-After and quota reset hints (capped at 60 seconds).",
+      "exit_codes": [1]
+    },
+    {
+      "code": "VerificationFailed",
+      "category": "verification",
+      "modules": ["download", "verification"],
+      "meaning": "Digest, size, ETag, Content-Range or signature verification failed.",
+      "default_retryable": false,
+      "conditions": ["SHA-256 mismatch", "Size mismatch", "ETag changed", "Invalid Content-Range", "Invalid or failed Ed25519 signature"],
+      "recommended_action": "Do not use the unverified artifact; recheck the trusted digest, source and manifest signature.",
+      "exit_codes": [1]
+    },
+    {
+      "code": "DiskFull",
+      "category": "filesystem",
+      "modules": ["storage", "download"],
+      "meaning": "Insufficient free space for cache or destination preflight.",
+      "default_retryable": false,
+      "conditions": ["errSpace from freeBytes preflight (two file lengths in cache, one at destination)"],
+      "recommended_action": "Free space on the cache and destination volumes and resubmit.",
+      "exit_codes": [1]
+    },
+    {
+      "code": "FileError",
+      "category": "filesystem",
+      "modules": ["filesystem", "publish", "storage", "logging"],
+      "meaning": "Permission, unsafe path, conflicting output, link or filesystem support failure.",
+      "default_retryable": false,
+      "conditions": ["os.PathError", "Unsafe path or reserved Windows name", "Output file already exists", "Symlink or reparse point in cache path", "Atomic no-overwrite publication unavailable"],
+      "recommended_action": "Inspect permissions, paths, existing outputs and filesystem support; also used for log_retention_exceeded.",
+      "exit_codes": [1]
+    },
+    {
+      "code": "Internal",
+      "category": "internal",
+      "modules": ["internal", "ipc", "download"],
+      "meaning": "Unclassified internal failure or recovered panic.",
+      "default_retryable": false,
+      "conditions": ["internal task error", "internal_panic event", "Unclassified errors without a specific mapping"],
+      "recommended_action": "Retain diagnostic evidence and restart if needed.",
+      "exit_codes": [1]
+    }
+  ],
+  "log_only_codes": [
+    {
+      "code": "Retry",
+      "category": "network",
+      "modules": ["network", "download"],
+      "meaning": "Cancellable exponential backoff before another attempt.",
+      "default_retryable": true,
+      "conditions": ["Retryable HTTP or transport failure within the retry budget"],
+      "recommended_action": "Informational; wait for the next network_retry or task terminal event.",
+      "exit_codes": []
+    },
+    {
+      "code": "HostLost",
+      "category": "cancelled",
+      "modules": ["ipc"],
+      "meaning": "IPC session stopped after stdin EOF, broken stdout, write timeout, heartbeat expiry or host PID exit.",
+      "default_retryable": false,
+      "conditions": ["stdin_error", "stdin_eof", "stdout_failure", "heartbeat_timeout", "host_exited"],
+      "recommended_action": "Inspect the shutdown summary for cancelled, retained and resumable items before resubmitting.",
+      "exit_codes": [4]
+    },
+    {
+      "code": "CorruptState",
+      "category": "filesystem",
+      "modules": ["storage"],
+      "meaning": "Corrupt download/state.json quarantined with a timestamp before continuing.",
+      "default_retryable": false,
+      "conditions": ["state_recovered event during updateState"],
+      "recommended_action": "Inspect the quarantined file if recovery expectations are unclear.",
+      "exit_codes": []
+    },
+    {
+      "code": "PostPublishState",
+      "category": "filesystem",
+      "modules": ["download"],
+      "meaning": "Failed to record completed state after the verified output was published.",
+      "default_retryable": false,
+      "conditions": ["updateState failed after publishVerified"],
+      "recommended_action": "The output may already exist; inspect the destination before retrying.",
+      "exit_codes": []
+    },
+    {
+      "code": "PostPublishCleanup",
+      "category": "filesystem",
+      "modules": ["download"],
+      "meaning": "Failed to clear completed state after publication.",
+      "default_retryable": false,
+      "conditions": ["clearDownloadState failed after publishVerified"],
+      "recommended_action": "The output may already exist; clean can remove finished state later.",
+      "exit_codes": []
+    }
+  ]
+}

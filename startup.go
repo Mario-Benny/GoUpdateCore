@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 )
 
+const configSchema = 3
+
 func defaultDataRoot() (string, error) {
 	base, err := os.UserConfigDir()
 	if err != nil {
@@ -30,22 +32,24 @@ func usage() string {
 }
 func initConfig(root string) ([]string, error) {
 	for _, dir := range []string{filepath.Join(root, "data"), filepath.Join(root, "download", "temp")} {
-		if err := os.MkdirAll(dir, 0700); err != nil {
+		if err := safeDir(dir); err != nil {
 			return nil, err
 		}
 	}
-	user := map[string]any{"schema_version": 2, "defaults": map[string]any{
-		"url": "", "destination": "", "filename": "", "asset_pattern": "", "threads": 4,
-		"current_version": "", "target_version": "", "expected_sha256": "", "manifest_url": ""},
+	user := map[string]any{"schema_version": configSchema, "defaults": map[string]any{
+		"url": "", "destination": "", "filename": "", "asset_pattern": "",
+		"target_version": "", "expected_sha256": "", "manifest_url": ""},
 		"version": map[string]any{"current_version": "", "latest_version": "", "source": "manual", "location": "", "json_key": "version"}}
-	core := map[string]any{"schema_version": 2,
+	core := map[string]any{"schema_version": configSchema,
 		"download": map[string]any{"default_threads": 4, "max_threads": 32,
-			"retry_count": 3, "max_file_size_mb": 2048, "strict_file_type": true, "allowed_extensions": defaultExtensions},
-		"security": map[string]any{"require_https": true, "require_sha256": false, "verify_etag": true,
+			"retry_count": 3, "max_file_size_mb": 2048},
+		"security": map[string]any{"auto_sha256": false, "require_https": true, "require_sha256": false, "verify_etag": true,
 			"signature_required": false, "allow_private_hosts": false, "allowed_hosts": []string{}, "trusted_manifest_keys": map[string]string{}},
-		"network": map[string]any{"proxy_mode": "system", "proxy_url": ""},
+		"network": map[string]any{"proxy_mode": "system", "proxy_url": "", "user_agent": "", "connect_seconds": 10, "header_seconds": 15, "metadata_seconds": 30, "stall_seconds": 15},
+		"host":    map[string]any{"heartbeat_seconds": 0, "write_seconds": 5},
+		"logging": map[string]any{"enabled": true, "level": "INFO", "file": true, "console": false, "max_mb": 10, "max_files": 5, "max_total_mb": 100, "clear_on_success": true, "clear_on_failure": false},
 		"update":  map[string]any{"auto_check": true, "auto_download": false},
-		"cleanup": map[string]any{"clear_state_on_success": true, "clear_logs_on_success": true, "clear_temp_on_success": true}}
+		"cleanup": map[string]any{"clear_state_on_success": true, "clear_temp_on_success": true}}
 	var created []string
 	for _, item := range []struct {
 		name  string

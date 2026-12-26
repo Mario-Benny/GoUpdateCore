@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"strconv"
+
 	"strings"
 )
 
@@ -27,37 +27,34 @@ func number(v any) (int64, bool) {
 	return 0, false
 }
 
-var semverPattern = regexp.MustCompile(`^[vV]?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$`)
+var versionPattern = regexp.MustCompile(`(?i)^v?([0-9]+(?:\.[0-9]+)*)(?:-?(alpha|beta|rc)(?:[.-]?([0-9]+))?)?(?:\+[a-z0-9-]+(?:\.[a-z0-9-]+)*)?$`)
 
 type parsedVersion struct {
-	parts [3]uint64
+	parts [64]string
 	pre   []string
 }
 
 func parseVersion(raw string) (parsedVersion, error) {
-	var version parsedVersion
-	match := semverPattern.FindStringSubmatch(strings.TrimSpace(raw))
-	if match == nil {
-		return version, errors.New("unsupported semantic version")
+	var v parsedVersion
+	if len(raw) > 256 {
+		return v, errors.New("version too long")
 	}
-	for i := 0; i < 3; i++ {
-		value, err := strconv.ParseUint(match[i+1], 10, 64)
-		if err != nil {
-			return version, err
-		}
-		version.parts[i] = value
+	m := versionPattern.FindStringSubmatch(strings.TrimSpace(raw))
+	if m == nil {
+		return v, errors.New("unsupported version")
 	}
-	if match[4] != "" {
-		version.pre = strings.Split(match[4], ".")
-		for _, part := range version.pre {
-			if part == "" || len(part) > 1 && part[0] == '0' && allDigits(part) {
-				return version, errors.New("invalid prerelease identifier")
-			}
-		}
+	parts := strings.Split(m[1], ".")
+	if len(parts) > len(v.parts) {
+		return v, errors.New("too many version segments")
 	}
-	return version, nil
+	for i, s := range parts {
+		v.parts[i] = strings.TrimLeft(s, "0")
+	}
+	if m[2] != "" {
+		v.pre = []string{strings.ToLower(m[2]), strings.TrimLeft(m[3], "0")}
+	}
+	return v, nil
 }
-
 func allDigits(value string) bool {
 	for _, c := range value {
 		if c < '0' || c > '9' {
@@ -67,7 +64,7 @@ func allDigits(value string) bool {
 	return true
 }
 
-// compareVersions follows SemVer precedence; build metadata does not affect order.
+// Compare decimal segments without integer conversion.
 func compareVersions(a, b string) (int, error) {
 	left, err := parseVersion(a)
 	if err != nil {
@@ -77,7 +74,12 @@ func compareVersions(a, b string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("current version: %w", err)
 	}
-	for i := 0; i < 3; i++ {
+	for i := range left.parts {
+		if d := len(left.parts[i]) - len(right.parts[i]); d > 0 {
+			return 1, nil
+		} else if d < 0 {
+			return -1, nil
+		}
 		if left.parts[i] > right.parts[i] {
 			return 1, nil
 		}

@@ -1,20 +1,23 @@
-# Host integration
+# Embedding GoUpdateCore 1.1.0
 
-In 1.0.0, start reading IPC stdout immediately: `serve --stdio` emits `ready` before any startup check event. With default `auto_check=true`, the check runs once in the background; with `auto_download=false` the host decides whether to issue `download`. Set both update switches false to use the same process solely as a general downloader. A host may always send an explicit `check`, including to check the downloader's own version, regardless of the startup setting. Use `version_check_result.status` and `update_available`; never treat `unknown` or `check_failed` as an available update. If automatic downloading is enabled, link the download result to the check with `trigger_check_task_id`. No output file is executed by GoUpdateCore.
+Use a private, writable data root per host. Start by running init, edit the [two configuration files](CONFIGURATION.md), then validate offline. The executable never installs, elevates, extracts, executes a resource or controls the host lifecycle.
 
-The host owns every action after download. GoUpdateCore neither starts nor installs the returned file. It does not request elevation, wait for the host to exit, extract archives, replace application files or restart programs. The host should present its own download decision, choose a data root and validate the returned path/hash before any host-specific action.
+~~~powershell
+.\GoUpdateCore.exe version
+.\GoUpdateCore.exe init --data-root .\runtime
+.\GoUpdateCore.exe validate --data-root .\runtime
+.\GoUpdateCore.exe check --data-root .\runtime --current-version 1 --latest-version 2
+.\GoUpdateCore.exe download --data-root .\runtime --url https://example.com/file.bin --threads 12
+.\GoUpdateCore.exe clean --data-root .\runtime --dry-run
+.\GoUpdateCore.exe serve --stdio --data-root .\runtime
+~~~
 
-1. Choose an application-specific absolute `--data-root`. `init` creates the schema-2 templates and runtime directories without overwriting existing files. Edit `data/userdata.json` for default command parameters and `data/coredata.json` for security, network and cleanup policy. Run offline `validate`.
-2. Start `serve --stdio` with separate stdout/stderr pipes and read the initial `ready` event. Send protocol-version-2 `initialize` and `get_version` if needed; accept `check` and `download` task IDs, then watch progress and `task_finished`. A direct URL can download without `check`.
-3. The host may override URL, destination, filename, asset pattern, threads and expected SHA-256 per request. An overridden resource identity does not inherit a stale default hash. For GitHub Release pages with multiple assets, specify an `asset_pattern`; otherwise ambiguity is an error.
-4. On successful completion, consume `task_finished.data.result.path`, `size`, actual `sha256`, `expected_hash_present` and `expected_hash_matched`. Treat a missing expected hash according to the configured `require_sha256` policy. `installer` remains a historical field inside signed Manifest JSON only; it never triggers execution.
-5. Use `cancel` for active work and `shutdown` before closing stdin. Use `clean` or `clean --all --dry-run` to preview cache removal. Cleaning cannot remove completed resources or configuration and refuses an active download.
+Replace the example URL and allow its host before use. Task flags include --url, --destination, --filename, --asset-pattern, --threads, --current-version, --target-version, --expected-sha256, --manifest-url, --latest-version, --version-source, --version-location and --version-json-key. Check and download print JSON to stdout. CLI progress uses stderr. Read [IPC v3](IPC_PROTOCOL.md) for long-lived use. Disable both update switches for a host-driven download workflow.
 
-The runtime root contains `data/` for configuration, `download/` for default output and state, `download/temp/` for parts, and `logs/` only after a log is needed. A custom destination can be another directory or volume; the core verifies the copied file in a temporary destination file before atomic no-overwrite publication. Destination files with the same name cause an explicit error. If the destination filesystem cannot support atomic no-overwrite publication, the download fails without exposing an incomplete final file.
+## Architecture
 
-## Legacy data migration
+main.go and ipc.go dispatch to version_check.go and workflow_v2.go. The latter filename reflects project history. config_v2.go validates schema 3. provider_v2.go handles GitHub. resource.go resolves direct and manifest sources. proxy.go applies transport policy. downloader.go manages Range workers, stream_download.go handles unknown lengths and publish.go publishes verified data without replacement, using a no-replace move on Windows when destination links fail. Unix destinations require hard links. Platform files isolate process, disk, lock, name and proxy differences. Linux and macOS paths need native validation.
 
-The legacy protocol and schema-1 configuration are incompatible with protocol version 2. Remove old install calls and handle the returned file in the host. Do not use a legacy data root until configuration has been copied and converted to schema 2. `init` never overwrites old configuration. A valid old `download/task_<identity>/` directory can be migrated to `download/temp/task_<identity>/` when the same resource is downloaded; invalid identity or unexpected files cause a preserving error. Historical reports and release ZIPs remain archival evidence, not runtime instructions.
+Explicit filename takes priority over Content-Disposition filename* or filename and then the URL basename for direct downloads. Unsafe names are refused. File extensions are unrestricted. A requested connection count describes one HTTP transfer. Small files, unknown lengths, missing Range support or insufficient resource identity can reduce concurrency. More connections may not improve throughput.
 
-Use "--threads N" or IPC "threads" for the target number of Range connections for one file. Defaults resolve as explicit request, then userdata.defaults.threads, then coredata.download.default_threads (4). coredata.download.max_threads defaults to 32 and may be raised to 64. The result reports actual connections and any downgrade reason; the data root still permits only one active download task. Legacy allowed_threads arrays are read for their maximum, not as a fixed set.
-
+See [runtime files](RUNTIME_FILE_INVENTORY.md), [diagnostics](ERROR_CODES.md) and [logs](LOGGING_SPEC.md).

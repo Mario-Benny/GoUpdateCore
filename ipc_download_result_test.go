@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-func TestIPCDownloadResultCleanAndNoInstall(t *testing.T) {
+func TestV2IPCDownloadResultCleanAndNoInstall(t *testing.T) {
 	payload := bytes.Repeat([]byte("p"), 8192)
 	sum := sha256.Sum256(payload)
 	var count atomicCounter
@@ -29,7 +29,7 @@ func TestIPCDownloadResultCleanAndNoInstall(t *testing.T) {
 	go func() { instance.serve(); outW.Close(); close(done) }()
 	reader := bufio.NewReader(outR)
 	send := func(id, cmd string, params map[string]any) {
-		b, _ := json.Marshal(map[string]any{"protocol_version": 2, "type": "request", "request_id": id, "command": cmd, "params": params})
+		b, _ := json.Marshal(map[string]any{"protocol_version": 3, "type": "request", "request_id": id, "command": cmd, "params": params})
 		if _, err := inW.Write(append(b, '\n')); err != nil {
 			t.Fatal(err)
 		}
@@ -56,7 +56,7 @@ func TestIPCDownloadResultCleanAndNoInstall(t *testing.T) {
 		default:
 		}
 		rec := next()
-		if rec["request_id"] == "d" {
+		if rec["type"] == "response" && rec["request_id"] == "d" {
 			if rec["success"] != true {
 				t.Fatalf("download rejected: %+v", rec)
 			}
