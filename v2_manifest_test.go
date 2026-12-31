@@ -37,8 +37,8 @@ func TestV2ManifestSignatureSwitch(t *testing.T) {
 	}
 	defer func() { metadataClientFactory = previous; transport.CloseIdleConnections() }()
 	policy := corePolicy{Hosts: []any{"example.com"}, HTTPS: true, SHARequired: true, SignatureRequired: true, MaxSize: 1024}
-	core := map[string]any{"security": map[string]any{"trusted_manifest_keys": map[string]any{"test": base64.StdEncoding.EncodeToString(pub)}}}
-	params := taskParams{ManifestURL: "https://example.com/manifest.json"}
+	var core map[string]any
+	params := taskParams{ManifestURL: "https://example.com/manifest.json", TrustedManifestKeys: map[string]any{"test": base64.StdEncoding.EncodeToString(pub)}}
 	info, err := resolveManifest(context.Background(), params, core, policy)
 	if err != nil || info.Source != "manifest" || info.Name != "asset.zip" || info.Key != "test" || !info.Signed || !info.Release.Verified || info.Release.Notes != "hello" {
 		t.Fatalf("signed manifest=%+v %v", info, err)

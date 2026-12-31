@@ -52,7 +52,7 @@ func TestV2ConfigValidationAndNoDefaultURL(t *testing.T) {
 	if _, _, err = loadConfig(root); err == nil {
 		t.Fatal("escaping destination accepted")
 	}
-	section(user, "defaults")["destination"] = ""
+	delete(section(user, "defaults"), "destination")
 	write(user)
 	if _, _, err = loadConfig(root); err != nil {
 		t.Fatal("repaired config rejected", err)

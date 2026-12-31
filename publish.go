@@ -1,90 +1,81 @@
 package main
 
 import (
-	"crypto/rand"
-	"encoding/hex"
+	"context"
 	"errors"
-	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 )
 
-var publishLink = os.Link
-var publishRemove = os.Remove
+type publishedFile struct {
+	path     string
+	size     int64
+	digest   string
+	warnings []string
+}
 
-func publishVerified(source, final string, a asset) error {
+// publishVerified checks the complete staged file before the platform commits
+// it. The source and final name must be in the fixed download tree.
+func publishVerified(ctx context.Context, source, downloadDir string, a asset) (publishedFile, error) {
+	var result publishedFile
+	final, err := downloadTarget(downloadDir, a.Name)
+	if err != nil {
+		return result, err
+	}
+	if err := checkExistingDir(filepath.Dir(source)); err != nil {
+		return result, err
+	}
+	temp := filepath.Join(downloadDir, "temp")
+	rel, err := filepath.Rel(temp, source)
+	if err != nil || !filepath.IsLocal(rel) || rel == "." {
+		return result, tagErr(errFile, "staged file must be in download/temp")
+	}
+	info, err := os.Lstat(source)
+	if err != nil {
+		return result, err
+	}
+	if !info.Mode().IsRegular() || redirected(info) || !singleLink(source) {
+		return result, tagErr(errFile, "unsafe staged file")
+	}
+	hash, err := verifyDigest(ctx, source, a)
+	if err != nil {
+		return result, err
+	}
+	if a.SHA256 != "" {
+		tracing(ctx).emit("VERIFICATION_PASSED", "sha256=passed")
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	if err := publishMove(source, final); err != nil {
+		return result, err
+	}
+	return publishedFile{path: final, size: a.Size, digest: hash}, nil
+}
+
+func downloadTarget(downloadDir, name string) (string, error) {
+	if err := validResourceName(name); err != nil {
+		return "", err
+	}
+	if err := checkExistingDir(downloadDir); err != nil {
+		return "", tagErr(errFile, "publish directory unavailable: %v", err)
+	}
+	final := filepath.Join(downloadDir, name)
 	if _, err := os.Lstat(final); err == nil {
-		return errors.New("output file already exists")
+		return "", errTargetExists
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+		return "", err
 	}
-	// The caller has verified source and holds the download lock. A hard link
-	// publishes those exact bytes without another full copy on the same volume.
-	if err := publishLink(source, final); err == nil {
-		if verifyErr := verifyFile(final, a); verifyErr != nil {
-			if cleanupErr := os.Remove(final); cleanupErr != nil {
-				return fmt.Errorf("linked output verification failed: %w; rollback failed: %v", verifyErr, cleanupErr)
+	return final, nil
+}
+
+func cleanupPublished(ctx context.Context, result *publishedFile, paths ...string) {
+	for _, path := range paths {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if len(result.warnings) == 0 {
+				result.warnings = append(result.warnings, "cache_cleanup_failed")
 			}
-			return fmt.Errorf("linked output verification failed: %w", verifyErr)
-		}
-		// Unlink the cache name so a later retry cannot truncate the published
-		// inode through merged.tmp or part_00.
-		if cleanupErr := publishRemove(source); cleanupErr != nil {
-			if rollbackErr := os.Remove(final); rollbackErr != nil {
-				return fmt.Errorf("cache unlink failed: %w; rollback failed: %v", cleanupErr, rollbackErr)
-			}
-			return fmt.Errorf("cache unlink failed: %w", cleanupErr)
-		}
-		return nil
-	} else if _, exists := os.Lstat(final); exists == nil {
-		return errors.New("output file already exists")
-	}
-	// Cross-volume links and filesystems without hard-link support use the
-	// original verified copy path. Never replace an existing target.
-	var nonce [8]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return err
-	}
-	temp := filepath.Join(filepath.Dir(final), ".goupdate-"+hex.EncodeToString(nonce[:])+".tmp")
-	input, err := os.Open(source)
-	if err != nil {
-		return err
-	}
-	defer input.Close()
-	output, err := os.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(temp)
-	_, copyErr := io.Copy(output, input)
-	syncErr := output.Sync()
-	closeErr := output.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	if syncErr != nil {
-		return syncErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if err = verifyFile(temp, a); err != nil {
-		return fmt.Errorf("copied output verification: %w", err)
-	}
-	// The temporary file is on the destination volume. A hard link is atomic
-	// and refuses an existing target; on filesystems without hard-link support
-	// publishMove uses a no-replace atomic move instead.
-	if err = publishLink(temp, final); err != nil {
-		if _, present := os.Lstat(final); present == nil {
-			return errors.New("output file already exists")
-		}
-		if err = publishMove(temp, final); err != nil {
-			if _, present := os.Lstat(final); present == nil {
-				return errors.New("output file already exists")
-			}
-			return fmt.Errorf("atomic no-overwrite publish unavailable: %w", err)
+			tracing(ctx).emit("CLEANUP_FAILED", err.Error())
 		}
 	}
-	return nil
 }

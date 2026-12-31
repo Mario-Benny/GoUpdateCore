@@ -49,7 +49,7 @@ func startV21IPC(t *testing.T, root string) *ipcV21Harness {
 
 func (h *ipcV21Harness) send(t *testing.T, id, command string, params map[string]any) {
 	t.Helper()
-	line, _ := json.Marshal(map[string]any{"protocol_version": 3, "type": "request", "request_id": id, "command": command, "params": params})
+	line, _ := json.Marshal(map[string]any{"protocol_version": 4, "type": "request", "request_id": id, "command": command, "params": params})
 	if _, err := h.input.Write(append(line, '\n')); err != nil {
 		t.Fatal(err)
 	}
@@ -222,10 +222,10 @@ func TestV21PlainDownloadRequiresNoVersion(t *testing.T) {
 	}
 }
 
-func TestV21ConcurrentChecksScheduleOneDownload(t *testing.T) {
+func TestV21ConcurrentChecksRejectedAndOneAutoDownload(t *testing.T) {
 	payload := []byte("one automatic download")
 	hash := sha256.Sum256(payload)
-	entered := make(chan struct{}, 2)
+	entered := make(chan struct{}, 1)
 	releaseChecks := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/version.txt" {
@@ -265,16 +265,20 @@ func TestV21ConcurrentChecksScheduleOneDownload(t *testing.T) {
 	h := startV21IPC(t, root)
 	h.until(t, func(v map[string]any) bool { return v["event"] == "ready" })
 	h.send(t, "manual", "check", nil)
-	for i := 0; i < 2; i++ {
-		select {
-		case <-entered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("checks did not overlap")
-		}
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("check did not start")
+	}
+	// H2: a second active check is rejected instead of overlapping.
+	h.send(t, "manual2", "check", nil)
+	rejected := h.until(t, func(v map[string]any) bool { return v["request_id"] == "manual2" })
+	if rejected["success"] != false || rejected["error"].(map[string]any)["code"] != "Busy" {
+		t.Fatalf("concurrent check not rejected as Busy: %+v", rejected)
 	}
 	close(releaseChecks)
 	checks, starts, downloads := 0, 0, 0
-	for checks < 2 || downloads < 1 {
+	for checks < 1 || downloads < 1 {
 		record := h.until(t, func(map[string]any) bool { return true })
 		switch record["event"] {
 		case "version_check_result":

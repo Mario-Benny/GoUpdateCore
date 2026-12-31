@@ -1,20 +1,12 @@
 # Changelog
 
-## 1.1.0
+## 1.2.0
 
-### Breaking changes
-
-- Hosts must use [JSON Lines IPC v3](docs/IPC_PROTOCOL.md). The ready event advertises capabilities and schema versions. Responses and events carry sequence numbers and structured errors.
-- Both configuration files now use [schema 3](docs/CONFIGURATION.md). Initialize a fresh data root and transfer reviewed settings manually. Version 2 files are not imported.
-- Download filenames no longer require a specific extension. Path and filename safety checks still apply.
-
-### Updates
-
-- Added configurable heartbeat and host process monitoring. Host loss cancels active work and preserves eligible Range data for a later retry.
-- Added [CSV diagnostics](docs/LOGGING_SPEC.md) with task and session identifiers, rotation, a global storage budget and loss reporting.
-- Expanded version comparison to numeric and date-based versions, variable segment counts and Alpha, Beta and RC suffixes. Checks can return release notes without a separate request.
-- Added optional SHA-256 sidecar discovery for direct URLs, Content-Disposition filenames, disk space checks and SOCKS5 proxy support.
-- Added [build scripts](docs/BUILD.md) for Windows, Linux and macOS on amd64 and arm64. Windows amd64 passed native tests. The other five targets have [cross-build validation](docs/PLATFORMS.md) only.
+- Fixed all runtime paths beside the executable. Downloads are delivered only to `download/`.
+- Switched to config schema 5 and IPC v4. Removed destination overrides and placed manifest public keys in userdata.
+- Download results include verification outcomes and post-delivery cleanup warnings.
+- Publish verified files with atomic no-overwrite moves on Windows, Linux and macOS. Removed the publisher copy and enabled macOS exclusive rename in CGO-free builds using `golang.org/x/sys`.
+- Retained text LOG schema 1 and added regression coverage for the fixed download tree.
 
 ## 1.0.0
 

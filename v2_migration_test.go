@@ -46,14 +46,14 @@ func TestV2VerifyETagDisabledRestartsUnprovenParts(t *testing.T) {
 	if err := atomicJSON(filepath.Join(dir, "resume.json"), resumeState{Schema: 1, Asset: a, ETag: `"stable"`, Threads: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "part_00"), payload[:300], 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "part_00.part"), payload[:300], 0600); err != nil {
 		t.Fatal(err)
 	}
-	path, err := downloadWithSettings(context.Background(), server.Client(), a, root, root, 1, 0, true, false, true, false, nil, nil)
+	result, err := downloadWithSettingsDetailed(context.Background(), server.Client(), a, root, 1, 0, true, false, true, false, nil, nil, nil, nil)
 	if err != nil || unsafeReuse.Load() {
-		t.Fatalf("unsafe parts reused=%t path=%s error=%v", unsafeReuse.Load(), path, err)
+		t.Fatalf("unsafe parts reused=%t path=%s error=%v", unsafeReuse.Load(), result.path, err)
 	}
-	if err = verifyFile(path, a); err != nil {
+	if err = verifyFile(result.path, a); err != nil {
 		t.Fatal(err)
 	}
 }

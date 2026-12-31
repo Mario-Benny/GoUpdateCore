@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const prefix = "GoUpdateCore-v1.1.0-"
+const prefix = "GoUpdateCore-v1.2.0-"
 
 func check(err error) {
 	if err != nil {
@@ -47,7 +47,7 @@ func save(p string, b []byte, mode os.FileMode) {
 		check(e)
 	}
 }
-func pack(win bool, binary, license []byte) []byte {
+func pack(win bool, binary, license, sysLicense []byte) []byte {
 	var buf bytes.Buffer
 	if win {
 		z := zip.NewWriter(&buf)
@@ -63,9 +63,9 @@ func pack(win bool, binary, license []byte) []byte {
 	} else {
 		g := gzip.NewWriter(&buf)
 		t := tar.NewWriter(g)
-		for i, name := range []string{"GoUpdateCore", "LICENSE"} {
-			data := [][]byte{binary, license}[i]
-			check(t.WriteHeader(&tar.Header{Name: name, Mode: []int64{0755, 0644}[i], Size: int64(len(data)), Typeflag: tar.TypeReg}))
+		for i, name := range []string{"GoUpdateCore", "LICENSE", "x-sys-LICENSE.txt"} {
+			data := [][]byte{binary, license, sysLicense}[i]
+			check(t.WriteHeader(&tar.Header{Name: name, Mode: []int64{0755, 0644, 0644}[i], Size: int64(len(data)), Typeflag: tar.TypeReg}))
 			_, e := t.Write(data)
 			check(e)
 		}
@@ -82,12 +82,18 @@ func main() {
 	if flag.NArg() != 0 || (*target == "all") != (*arch == "all") {
 		check(fmt.Errorf("specify both os and arch or neither"))
 	}
-	if !bytes.Contains(read("main.go"), []byte("const version = \"1.1.0\"")) {
+	if !bytes.Contains(read("main.go"), []byte("const version = \"1.2.0\"")) {
 		check(fmt.Errorf("version mismatch"))
 	}
 	license := read("LICENSE")
 	if !bytes.Contains(bytes.ToLower(license), []byte("zlib license")) {
 		check(fmt.Errorf("unexpected license"))
+	}
+	const marker = "\n~~~text\n"
+	_, textLicense, ok := strings.Cut(string(read("docs/DEPENDENCIES.md")), marker)
+	sysLicense, _, closed := strings.Cut(textLicense, "\n~~~")
+	if !ok || !closed || sysLicense == "" {
+		check(fmt.Errorf("x/sys license notice missing"))
 	}
 	bin, rel := filepath.Join(*out, "binaries"), filepath.Join(*out, "release")
 	check(os.MkdirAll(bin, 0755))
@@ -122,7 +128,7 @@ func main() {
 				if settings["GOOS"] != sys || settings["GOARCH"] != cpu || settings["CGO_ENABLED"] != "0" || settings["-trimpath"] != "true" {
 					check(fmt.Errorf("metadata mismatch: %v", settings))
 				}
-				save(dest, pack(win, read(path), license), 0644)
+				save(dest, pack(win, read(path), license, []byte(sysLicense+"\n")), 0644)
 			}
 			if _, e := os.Stat(path); e == nil {
 				raw = append(raw, fmt.Sprintf("%x  %s\n", sha256.Sum256(read(path)), name))

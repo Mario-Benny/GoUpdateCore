@@ -1,75 +1,87 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"testing"
 )
 
-func TestPublishWithoutHardLinkSupport(t *testing.T) {
+func TestPublishMovesVerifiedFile(t *testing.T) {
 	root := t.TempDir()
-	data := []byte("verified bytes on a filesystem without hard links")
+	data := []byte("verified bytes published without hard links")
 	sum := sha256.Sum256(data)
 	a := asset{Name: "payload.zip", Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}
-	source := filepath.Join(root, "merged.tmp")
+	temp := filepath.Join(root, "temp")
+	if err := os.Mkdir(temp, 0700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(temp, "verified.tmp")
 	if err := os.WriteFile(source, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	oldLink, oldRemove := publishLink, publishRemove
-	defer func() { publishLink, publishRemove = oldLink, oldRemove }()
-	publishLink = func(string, string) error { return errors.New("hard links unavailable") }
-	publishRemove = os.Remove
-
-	dest := filepath.Join(root, "out")
-	if err := os.Mkdir(dest, 0700); err != nil {
-		t.Fatal(err)
+	final := filepath.Join(root, a.Name)
+	if _, err := publishVerified(context.Background(), source, root, a); err != nil {
+		t.Fatalf("publish failed: %v", err)
 	}
-	final := filepath.Join(dest, a.Name)
-	if runtime.GOOS != "windows" {
-		if err := publishVerified(source, final, a); err == nil {
-			t.Fatal("unsafe rename fallback")
-		}
-		if files, e := os.ReadDir(dest); e != nil || len(files) != 0 {
-			t.Fatal(files, e)
-		}
-		if e := verifyFile(source, a); e != nil {
-			t.Fatal(e)
-		}
-		return
-	}
-	if err := publishVerified(source, final, a); err != nil {
-		t.Fatalf("fallback publish failed: %v", err)
+	if _, err := os.Stat(source); !os.IsNotExist(err) {
+		t.Fatalf("staged file was not moved: %v", err)
 	}
 	got, err := os.ReadFile(final)
 	if err != nil || string(got) != string(data) {
-		t.Fatalf("published content mismatch: %v", err)
+		t.Fatalf("published content mismatch: %q %v", got, err)
 	}
 	if err := verifyFile(final, a); err != nil {
 		t.Fatal(err)
-	}
-	entries, err := os.ReadDir(dest)
-	if err != nil || len(entries) != 1 || entries[0].Name() != a.Name {
-		t.Fatalf("unexpected leftover temp files: %v %v", entries, err)
 	}
 
 	// An existing target must never be replaced.
 	if err := os.WriteFile(source, []byte("different content"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := publishVerified(source, final, a); err == nil || !strings.Contains(err.Error(), "already exists") {
-		t.Fatalf("existing output was overwritten: %v", err)
+	if _, err := publishVerified(context.Background(), source, root, a); !errors.Is(err, errTargetExists) {
+		t.Fatalf("existing output was not rejected: %v", err)
 	}
 	got, err = os.ReadFile(final)
 	if err != nil || string(got) != string(data) {
 		t.Fatal("existing output corrupted")
 	}
-	entries, err = os.ReadDir(dest)
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("failed publish left temp files: %v", err)
+
+	// The source must never be removed on publish failure.
+	if _, err := os.Stat(source); err != nil {
+		t.Fatalf("source lost on failure: %v", err)
+	}
+}
+
+func TestPublishPlatformNoOverwrite(t *testing.T) {
+	root := t.TempDir()
+	data := []byte("atomic publish primitive")
+	tmp := filepath.Join(root, "staged.tmp")
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	final := filepath.Join(root, "final.bin")
+	if err := publishMove(tmp, final); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
+		t.Fatalf("temp file still exists: %v", err)
+	}
+	got, err := os.ReadFile(final)
+	if err != nil || string(got) != string(data) {
+		t.Fatalf("atomic move content mismatch: %q %v", got, err)
+	}
+	if err := os.WriteFile(tmp, []byte("replacement"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishMove(tmp, final); !errors.Is(err, errTargetExists) {
+		t.Fatalf("atomic move replaced existing target: %v", err)
+	}
+	got, err = os.ReadFile(final)
+	if err != nil || string(got) != string(data) {
+		t.Fatal("existing target corrupted by second publishMove")
 	}
 }

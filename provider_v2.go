@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -46,13 +45,13 @@ type releaseRef struct {
 func parseReleaseURL(raw string) (releaseRef, bool, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return releaseRef{}, false, err
+		return releaseRef{}, false, inputErr("invalid GitHub Release URL: %v", err)
 	}
 	segments := strings.Split(strings.Trim(u.Path, "/"), "/")
 	if strings.EqualFold(u.Hostname(), "github.com") && len(segments) >= 3 && segments[2] == "releases" {
 		repo := segments[0] + "/" + segments[1]
 		if !repoPattern.MatchString(repo) {
-			return releaseRef{}, true, errors.New("invalid GitHub repository")
+			return releaseRef{}, true, inputErr("invalid GitHub repository")
 		}
 		switch {
 		case len(segments) == 3, len(segments) == 4 && segments[3] == "latest":
@@ -62,13 +61,13 @@ func parseReleaseURL(raw string) (releaseRef, bool, error) {
 		case len(segments) >= 4 && segments[3] == "download":
 			return releaseRef{}, false, nil
 		default:
-			return releaseRef{}, true, errors.New("unsupported GitHub Release URL")
+			return releaseRef{}, true, inputErr("unsupported GitHub Release URL")
 		}
 	}
 	if strings.EqualFold(u.Hostname(), "api.github.com") && len(segments) >= 5 && segments[0] == "repos" && segments[3] == "releases" {
 		repo := segments[1] + "/" + segments[2]
 		if !repoPattern.MatchString(repo) {
-			return releaseRef{}, true, errors.New("invalid GitHub repository")
+			return releaseRef{}, true, inputErr("invalid GitHub repository")
 		}
 		switch {
 		case len(segments) == 5 && segments[4] == "latest":
@@ -76,7 +75,7 @@ func parseReleaseURL(raw string) (releaseRef, bool, error) {
 		case len(segments) == 6 && segments[4] == "tags":
 			return releaseRef{Repository: repo, Tag: segments[5]}, true, nil
 		default:
-			return releaseRef{}, true, errors.New("unsupported GitHub Release API URL")
+			return releaseRef{}, true, inputErr("unsupported GitHub Release API URL")
 		}
 	}
 	return releaseRef{}, false, nil
@@ -85,14 +84,14 @@ func parseReleaseURL(raw string) (releaseRef, bool, error) {
 func fetchGitHubRelease(ctx context.Context, ref releaseRef, params taskParams, core map[string]any, policy corePolicy) (releaseRef, githubRelease, error) {
 	if params.TargetVersion != "" {
 		if ref.Tag != "" && strings.TrimPrefix(strings.ToLower(ref.Tag), "v") != strings.TrimPrefix(strings.ToLower(params.TargetVersion), "v") {
-			return releaseRef{}, githubRelease{}, errors.New("target_version conflicts with Release URL")
+			return releaseRef{}, githubRelease{}, inputErr("target_version conflicts with Release URL")
 		}
 		ref.Tag = params.TargetVersion
 	}
 	suffix := "latest"
 	if ref.Tag != "" {
 		if !releaseTagPattern.MatchString(ref.Tag) {
-			return releaseRef{}, githubRelease{}, errors.New("invalid Release tag")
+			return releaseRef{}, githubRelease{}, inputErr("invalid Release tag")
 		}
 		suffix = "tags/" + url.PathEscape(ref.Tag)
 	}
@@ -103,7 +102,7 @@ func fetchGitHubRelease(ctx context.Context, ref releaseRef, params taskParams, 
 		return releaseRef{}, githubRelease{}, err
 	}
 	defer client.CloseIdleConnections()
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("GitHub API redirect rejected") }
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return inputErr("GitHub API redirect rejected") }
 	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
 	if err != nil {
 		return releaseRef{}, githubRelease{}, err
@@ -123,17 +122,17 @@ func fetchGitHubRelease(ctx context.Context, ref releaseRef, params taskParams, 
 		return releaseRef{}, githubRelease{}, err
 	}
 	if len(body) > 2*1024*1024 {
-		return releaseRef{}, githubRelease{}, errors.New("GitHub API response too large")
+		return releaseRef{}, githubRelease{}, inputErr("GitHub API response too large")
 	}
 	var release githubRelease
 	if err = json.Unmarshal(body, &release); err != nil {
 		return releaseRef{}, githubRelease{}, err
 	}
 	if release.Draft {
-		return releaseRef{}, githubRelease{}, errors.New("draft Release is ineligible")
+		return releaseRef{}, githubRelease{}, inputErr("draft Release is ineligible")
 	}
 	if ref.Tag == "" && release.Prerelease {
-		return releaseRef{}, githubRelease{}, errors.New("prerelease is ineligible for latest")
+		return releaseRef{}, githubRelease{}, inputErr("prerelease is ineligible for latest")
 	}
 	return ref, release, nil
 }
@@ -163,20 +162,20 @@ func selectGitHubAsset(ctx context.Context, ref releaseRef, release githubReleas
 				continue
 			}
 		}
-		if err := validResourceName(a.Name, policy); err != nil {
+		if err := validResourceName(a.Name); err != nil {
 			continue
 		}
 		candidates = append(candidates, a)
 	}
 	if len(candidates) == 0 {
-		return resourceInfo{}, errors.New("no eligible Release asset")
+		return resourceInfo{}, inputErr("no eligible Release asset")
 	}
 	if len(candidates) > 1 {
-		return resourceInfo{}, errors.New("ambiguous Release assets; set asset_pattern")
+		return resourceInfo{}, inputErr("ambiguous Release assets; set asset_pattern")
 	}
 	chosen := candidates[0]
 	if chosen.Size <= 0 || chosen.Size > policy.MaxSize {
-		return resourceInfo{}, errors.New("invalid Release asset size")
+		return resourceInfo{}, inputErr("invalid Release asset size")
 	}
 	if err = safeURLPolicy(chosen.URL, policy.Hosts, policy.HTTPS, policy.AllowPrivate); err != nil {
 		return resourceInfo{}, err
@@ -195,19 +194,19 @@ func selectGitHubAsset(ctx context.Context, ref releaseRef, release githubReleas
 		sidecars = exact
 	}
 	if len(sidecars) > 1 {
-		return resourceInfo{}, errors.New("ambiguous SHA-256 sidecars")
+		return resourceInfo{}, inputErr("ambiguous SHA-256 sidecars")
 	}
 	if len(sidecars) == 1 {
 		side := sidecars[0]
 		sideURL, parseErr := url.Parse(side.URL)
 		if parseErr != nil {
-			return resourceInfo{}, errors.New("SHA-256 sidecar URL is invalid")
+			return resourceInfo{}, inputErr("SHA-256 sidecar URL is invalid")
 		}
 		prefix := "/" + ref.Repository + "/releases/download/"
 		remainder := strings.TrimPrefix(sideURL.Path, prefix)
 		parts := strings.Split(remainder, "/")
 		if !strings.EqualFold(sideURL.Hostname(), "github.com") || !strings.HasPrefix(sideURL.Path, prefix) || len(parts) != 2 || parts[0] != release.Tag || path.Base(sideURL.Path) != side.Name {
-			return resourceInfo{}, errors.New("SHA-256 sidecar is not from this GitHub Release")
+			return resourceInfo{}, inputErr("SHA-256 sidecar is not from this GitHub Release")
 		}
 		if err = safeURLPolicy(side.URL, policy.Hosts, policy.HTTPS, policy.AllowPrivate); err != nil {
 			return resourceInfo{}, err
@@ -221,7 +220,7 @@ func selectGitHubAsset(ctx context.Context, ref releaseRef, release githubReleas
 			return resourceInfo{}, parseErr
 		}
 		if digest != "" && !strings.EqualFold(digest, sideDigest) {
-			return resourceInfo{}, errors.New("explicit and sidecar SHA-256 disagree")
+			return resourceInfo{}, inputErr("explicit and sidecar SHA-256 disagree")
 		}
 		digest = sideDigest
 	}
@@ -232,7 +231,7 @@ func selectGitHubAsset(ctx context.Context, ref releaseRef, release githubReleas
 	if params.Filename != "" {
 		name = params.Filename
 	}
-	if err = validResourceName(name, policy); err != nil {
+	if err = validResourceName(name); err != nil {
 		return resourceInfo{}, err
 	}
 	tag := strings.TrimPrefix(strings.TrimPrefix(release.Tag, "v"), "V")
@@ -255,11 +254,11 @@ func parseSHA256Sidecar(raw []byte, name string) (string, error) {
 		}
 	}
 	if len(nonempty) == 0 {
-		return "", errors.New("empty SHA-256 sidecar")
+		return "", inputErr("empty SHA-256 sidecar")
 	}
 	if len(nonempty) >= 2 && nonempty[0] == "SHA256 hash of "+name+":" {
 		if len(nonempty) > 3 || len(nonempty) == 3 && nonempty[2] != "CertUtil: -hashfile command completed successfully." {
-			return "", errors.New("invalid CertUtil sidecar footer")
+			return "", inputErr("invalid CertUtil sidecar footer")
 		}
 		if err := validateExpectedHash(nonempty[1], true); err != nil {
 			return "", err
@@ -267,17 +266,17 @@ func parseSHA256Sidecar(raw []byte, name string) (string, error) {
 		return nonempty[1], nil
 	}
 	if len(nonempty) != 1 {
-		return "", errors.New("invalid SHA-256 sidecar lines")
+		return "", inputErr("invalid SHA-256 sidecar lines")
 	}
 	fields := strings.Fields(nonempty[0])
 	if len(fields) < 1 || len(fields) > 2 {
-		return "", errors.New("invalid SHA-256 sidecar")
+		return "", inputErr("invalid SHA-256 sidecar")
 	}
 	if err := validateExpectedHash(fields[0], true); err != nil {
 		return "", err
 	}
 	if len(fields) == 2 && strings.TrimPrefix(fields[1], "*") != name {
-		return "", errors.New("SHA-256 sidecar names a different asset")
+		return "", inputErr("SHA-256 sidecar names a different asset")
 	}
 	return fields[0], nil
 }

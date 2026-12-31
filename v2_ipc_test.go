@@ -29,7 +29,7 @@ func TestV2IPCDownloadResultCleanAndNoInstall(t *testing.T) {
 	go func() { instance.serve(); outW.Close(); close(done) }()
 	reader := bufio.NewReader(outR)
 	send := func(id, cmd string, params map[string]any) {
-		b, _ := json.Marshal(map[string]any{"protocol_version": 3, "type": "request", "request_id": id, "command": cmd, "params": params})
+		b, _ := json.Marshal(map[string]any{"protocol_version": 4, "type": "request", "request_id": id, "command": cmd, "params": params})
 		if _, err := inW.Write(append(b, '\n')); err != nil {
 			t.Fatal(err)
 		}

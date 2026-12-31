@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"regexp"
@@ -15,7 +16,7 @@ import (
 	"unicode/utf8"
 )
 
-const protocolVersion = 3
+const protocolVersion = 4
 const maxTaskHistory = 100
 
 var taskIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -55,10 +56,16 @@ type ipcServer struct {
 	closing      bool
 	startup      bool
 	autoKeys     map[string]bool
+	autoOrder    []string
 	progressMu   sync.Mutex
 	lastProgress map[string]time.Time
 }
 
+// write emits one JSON line. The production stdout is a closable pipe, so a
+// timed-out write normally unblocks when the pipe is closed on shutdown. A
+// custom non-closable Writer that never returns from Write can leave at most
+// one blocked goroutine per timed-out write; custom integrations must provide
+// a Writer that eventually returns or can be closed (M10 documented limit).
 func (s *ipcServer) write(v map[string]any) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -104,13 +111,36 @@ func (s *ipcServer) write(v map[string]any) {
 		}
 	}
 }
-func (s *ipcServer) error(id, code, msg string) {
-	d := diagnostic(errors.New(msg))
-	d["code"] = code
-	if code == "Busy" {
-		d = diagnostic(errBusy)
+
+// eventForCode maps a stable IPC error code to the LOG event used for the
+// diagnostic record. Busy and Cancelled are normal protocol outcomes and do
+// not produce an error-level record by themselves.
+func eventForCode(code string) string {
+	switch code {
+	case "ValueError":
+		return "INVALID_INPUT"
+	case "NetworkError", "HTTPError":
+		return "NETWORK_ERROR"
+	case "RateLimited":
+		return "API_RATE_LIMITED"
+	case "VerificationFailed":
+		return "VERIFICATION_FAILED"
+	case "DiskFull":
+		return "DISK_FULL"
+	case "FileError":
+		return "FILE_ERROR"
+	case "Internal":
+		return "INTERNAL_ERROR"
+	default:
+		return ""
 	}
-	trace{root: s.root, req: id, p: s.policy.Log}.emit("WARN", "ipc_error", code, d)
+}
+
+func (s *ipcServer) error(id, code, msg string) {
+	d := diagnosticForCode(code, msg)
+	if ev := eventForCode(code); ev != "" {
+		trace{root: s.root, p: s.policy.Log}.emit(ev, "code="+code+" message="+msg)
+	}
 	s.write(map[string]any{"type": "response", "request_id": id, "success": false, "error": d})
 }
 func (s *ipcServer) progress(id, status string, done, total int64) {
@@ -202,9 +232,13 @@ func (s *ipcServer) task(ctx context.Context, id, command string, params taskPar
 func (s *ipcServer) taskWithInfo(ctx context.Context, id, command string, params taskParams, core map[string]any, policy corePolicy, resolved *resourceInfo) {
 	s.mu.Lock()
 	task := s.tasks[id]
+	if task == nil {
+		s.mu.Unlock()
+		return
+	}
 	task.Connections = params.Threads
 	task.Started = time.Now()
-	tr := trace{root: s.root, id: id, req: task.Request, p: policy.Log}
+	tr := trace{root: s.root, p: policy.Log}
 	s.mu.Unlock()
 	tr.notify = func(event string, data map[string]any) {
 		s.mu.Lock()
@@ -256,6 +290,31 @@ func (s *ipcServer) taskWithInfo(ctx context.Context, id, command string, params
 	s.finish(id, nil, result)
 }
 
+// admitLocked applies the shared H2 admission rules. It must be called with
+// s.mu held. At most one active check per IPC session and one active download
+// per runtime root are allowed; status, cancel, heartbeat and shutdown are not
+// subject to these limits.
+func (s *ipcServer) admitLocked(command string) error {
+	if s.closing {
+		return tagErr(errBusy, "server closing")
+	}
+	if len(s.tasks) >= maxTaskHistory+16 {
+		return tagErr(errBusy, "task capacity reached")
+	}
+	for _, task := range s.tasks {
+		if task == nil || task.Status != "running" && task.Status != "cancelling" {
+			continue
+		}
+		if command == "check" && task.Command == "check" {
+			return tagErr(errBusy, "another check is already active")
+		}
+		if command == "download" && task.Command == "download" {
+			return tagErr(errBusy, "another download is active")
+		}
+	}
+	return nil
+}
+
 func (s *ipcServer) reserveAutoDownload(checkID string, result checkResult, policy corePolicy) (string, context.Context, string) {
 	if !policy.AutoDownload || result.Status != "update_available" {
 		return "", nil, ""
@@ -265,11 +324,21 @@ func (s *ipcServer) reserveAutoDownload(checkID string, result checkResult, poli
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closing || s.tasks[checkID].Status == "cancelling" {
+	checkTask := s.tasks[checkID]
+	if checkTask == nil {
+		return "", nil, "unknown check task"
+	}
+	if s.closing {
 		return "", nil, "server closing"
 	}
+	if checkTask.Status == "cancelling" {
+		return "", nil, "check cancelled"
+	}
+	if len(s.tasks) >= maxTaskHistory+16 {
+		return "", nil, "task capacity reached"
+	}
 	for _, task := range s.tasks {
-		if (task.Status == "running" || task.Status == "cancelling") && task.Command == "download" {
+		if task != nil && (task.Status == "running" || task.Status == "cancelling") && task.Command == "download" {
 			return "", nil, "busy"
 		}
 	}
@@ -285,14 +354,15 @@ func (s *ipcServer) reserveAutoDownload(checkID string, result checkResult, poli
 		return "", nil, err.Error()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	if len(s.autoKeys) >= maxTaskHistory {
-		for k := range s.autoKeys {
-			delete(s.autoKeys, k)
-			break
-		}
+	// M12: deterministic insertion-order eviction of the oldest auto key.
+	for len(s.autoOrder) >= maxTaskHistory {
+		oldest := s.autoOrder[0]
+		s.autoOrder = s.autoOrder[1:]
+		delete(s.autoKeys, oldest)
 	}
 	s.autoKeys[key] = true
-	s.tasks[id] = &ipcTask{Request: s.tasks[checkID].Request, Status: "running", Command: "download", TriggerCheckTaskID: checkID, Cancel: cancel}
+	s.autoOrder = append(s.autoOrder, key)
+	s.tasks[id] = &ipcTask{Request: checkTask.Request, Status: "running", Command: "download", TriggerCheckTaskID: checkID, Cancel: cancel}
 	s.wg.Add(1)
 	return id, ctx, ""
 }
@@ -300,20 +370,20 @@ func (s *ipcServer) reserveAutoDownload(checkID string, result checkResult, poli
 func (s *ipcServer) startConfiguredCheck() {
 	user, core, err := loadConfig(s.root)
 	if err != nil {
-		s.write(map[string]any{"type": "event", "event": "ready", "data": map[string]any{"ready": false, "reason": err.Error()}})
+		s.readyFailure(err)
 		return
 	}
 	policy, err := parsePolicy(core)
 	if err != nil {
-		s.write(map[string]any{"type": "event", "event": "ready", "data": map[string]any{"ready": false, "reason": err.Error()}})
+		s.readyFailure(err)
 		return
 	}
 	params, err := resolveParams(user, nil, policy)
 	if err != nil {
-		s.write(map[string]any{"type": "event", "event": "ready", "data": map[string]any{"ready": false, "reason": err.Error()}})
+		s.readyFailure(err)
 		return
 	}
-	s.write(map[string]any{"type": "event", "event": "ready", "data": map[string]any{"ready": true, "auto_check": policy.AutoCheck, "engine_version": version, "protocol_version": protocolVersion, "config_schema": configSchema, "log_schema": logSchema, "commands": []string{"get_version", "heartbeat", "get_status", "check", "download", "cancel", "clean", "shutdown"}, "capabilities": []string{"range", "resume", "sha256", "ed25519", "release_notes", "csv"}}})
+	s.write(map[string]any{"type": "event", "event": "ready", "data": map[string]any{"ready": true, "auto_check": policy.AutoCheck, "engine_version": version, "protocol_version": protocolVersion, "config_schema": configSchema, "log_schema": logSchema, "commands": []string{"get_version", "heartbeat", "get_status", "check", "download", "cancel", "clean", "shutdown"}, "capabilities": []string{"range", "resume", "sha256", "ed25519", "release_notes", "log_v1"}}})
 	if !policy.AutoCheck {
 		return
 	}
@@ -323,12 +393,22 @@ func (s *ipcServer) startConfiguredCheck() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.mu.Lock()
+	if admitErr := s.admitLocked("check"); admitErr != nil {
+		s.mu.Unlock()
+		cancel()
+		return
+	}
 	s.tasks[id] = &ipcTask{Status: "running", Command: "check", Cancel: cancel}
 	s.wg.Add(1)
 	s.mu.Unlock()
 	s.write(map[string]any{"type": "event", "event": "auto_check_started", "task_id": id})
 	go s.runGuarded(id, func() { s.task(ctx, id, "check", params, core, policy) })
 }
+
+func (s *ipcServer) readyFailure(err error) {
+	s.write(map[string]any{"type": "event", "event": "ready", "data": map[string]any{"ready": false, "reason": err.Error()}})
+}
+
 func (s *ipcServer) serve() {
 	if s.tasks == nil {
 		s.tasks = map[string]*ipcTask{}
@@ -337,19 +417,36 @@ func (s *ipcServer) serve() {
 	s.policy, _ = parsePolicy(nil)
 	if s.startup {
 		_, core, err := loadConfig(s.root)
+		if err == nil {
+			var pe error
+			s.policy, pe = parsePolicy(core)
+			if pe != nil {
+				err = pe
+			}
+		}
 		if err != nil {
-			trace{root: s.root, p: s.policy.Log}.emit("FATAL", "config_invalid", "ValueError", nil)
-			flushLogs()
+			tr := trace{root: s.root, p: s.policy.Log}
+			tr.emit("CONFIG_INVALID", errorDetail(err))
+			tr.emit("CORE_START_FAILED", errorDetail(err))
+			finalizeLog(s.root)
 			s.write(map[string]any{"type": "event", "event": "ready", "data": map[string]any{"ready": false, "error": diagnostic(err)}})
 			s.exit = "config_error"
 			return
 		}
-		s.policy, _ = parsePolicy(core)
 	}
 	tr := trace{root: s.root, p: s.policy.Log}
-	tr.emit("INFO", "core_started", "", nil)
-	defer func() { tr.emit("INFO", "core_stopped", "", map[string]any{"detail": s.exit}); flushLogs() }()
-	tr.emit("INFO", "config_loaded", "", nil)
+	tr.emit("CORE_STARTED", "")
+	tr.emit("CONFIG_LOADED", "")
+	defer func() {
+		switch s.exit {
+		case "shutdown", "stdin_eof":
+			tr.emit("HOST_DISCONNECTED", "reason="+s.exit)
+			tr.emit("CORE_EXITED", "reason="+s.exit)
+		default:
+			tr.emit("HOST_LOST", "reason="+s.exit)
+		}
+		finalizeLog(s.root)
+	}()
 	if s.startup {
 		s.startConfiguredCheck()
 	}
@@ -386,6 +483,7 @@ func (s *ipcServer) serve() {
 	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
+	lastHost := hostAlive
 loop:
 	for {
 		var line []byte
@@ -395,12 +493,23 @@ loop:
 			s.exit = "stdout_failure"
 			break loop
 		case <-heartbeat:
+			tr.emit("HEARTBEAT_TIMEOUT", "")
 			s.exit = "heartbeat_timeout"
 			break loop
 		case <-tick.C:
-			if s.hostPID > 0 && hostGone(s.hostPID) {
-				s.exit = "host_exited"
-				break loop
+			if s.hostPID > 0 {
+				switch hostGone(s.hostPID) {
+				case hostExited:
+					s.exit = "host_exited"
+					break loop
+				case hostUnknown:
+					if lastHost != hostUnknown {
+						tr.emit("HOST_MONITOR_UNAVAILABLE", "host process state cannot be determined")
+					}
+					lastHost = hostUnknown
+				default:
+					lastHost = hostAlive
+				}
 			}
 			continue
 		case in := <-lines:
@@ -429,7 +538,7 @@ loop:
 			continue
 		}
 		if request.Protocol != protocolVersion || request.Type != "request" || request.ID == "" || len(request.ID) > 128 {
-			s.error(request.ID, "ValueError", "invalid protocol v3 request")
+			s.error(request.ID, "ValueError", "invalid IPC request or unsupported protocol version")
 			continue
 		}
 		if request.Params == nil {
@@ -445,6 +554,7 @@ loop:
 			if interval > 0 {
 				timer.Reset(interval)
 			}
+			tr.emit("HEARTBEAT_RECEIVED", "")
 			result = map[string]any{"alive": true}
 		case "get_status":
 			state, readErr := observedState(s.root)
@@ -476,26 +586,13 @@ loop:
 				break
 			}
 			if request.Command == "download" && params.URL == "" && params.ManifestURL == "" {
-				err = errors.New("URL or manifest_url required")
+				err = inputErr("URL or manifest_url required")
 				break
 			}
 			s.mu.Lock()
-			if s.closing || len(s.tasks) >= maxTaskHistory+16 {
-				err = errors.New("server closing")
+			if admitErr := s.admitLocked(request.Command); admitErr != nil {
+				err = admitErr
 			} else {
-				activeDownload := false
-				for _, task := range s.tasks {
-					if (task.Status == "running" || task.Status == "cancelling") && task.Command != "check" {
-						if request.Command == "download" {
-							activeDownload = true
-						}
-					}
-				}
-				if request.Command == "download" && activeDownload {
-					err = errBusy
-				}
-			}
-			if err == nil {
 				var id string
 				id, err = newTaskID()
 				if err == nil {
@@ -511,13 +608,13 @@ loop:
 		case "cancel":
 			id, ok := request.Params["task_id"].(string)
 			if !ok || !taskIDPattern.MatchString(id) {
-				err = errors.New("invalid task_id")
+				err = inputErr("invalid task_id")
 				break
 			}
 			s.mu.Lock()
 			task := s.tasks[id]
 			if task == nil {
-				err = errors.New("unknown task_id")
+				err = inputErr("unknown task_id")
 			} else if task.Status == "running" || task.Status == "cancelling" {
 				task.Status = "cancelling"
 				task.Cancel()
@@ -527,21 +624,20 @@ loop:
 			}
 			s.mu.Unlock()
 		case "clean":
-			tr.emit("INFO", "cache_clean_requested", "", nil)
 			all, ok := request.Params["all"].(bool)
 			if !ok && request.Params["all"] != nil {
-				err = errors.New("all must be boolean")
+				err = inputErr("all must be boolean")
 				break
 			}
 			dry, ok := request.Params["dry_run"].(bool)
 			if !ok && request.Params["dry_run"] != nil {
-				err = errors.New("dry_run must be boolean")
+				err = inputErr("dry_run must be boolean")
 				break
 			}
 			s.mu.Lock()
 			busy := false
 			for _, task := range s.tasks {
-				if (task.Status == "running" || task.Status == "cancelling") && task.Command != "check" {
+				if task != nil && (task.Status == "running" || task.Status == "cancelling") && task.Command == "download" {
 					busy = true
 				}
 			}
@@ -553,7 +649,7 @@ loop:
 			var cleaned cleanResult
 			cleaned, err = runClean(s.root, all, dry)
 			if err == nil {
-				tr.emit("INFO", "cache_clean_completed", "", nil)
+				tr.emit("CACHE_CLEANED", fmt.Sprintf("paths=%d bytes=%d dry_run=%v", len(cleaned.Paths), cleaned.Bytes, dry))
 				if !dry {
 					s.cleaned = append(s.cleaned, cleaned.Paths...)
 				}
@@ -563,7 +659,7 @@ loop:
 			s.mu.Lock()
 			s.closing = true
 			for _, task := range s.tasks {
-				if task.Status == "running" || task.Status == "cancelling" {
+				if task != nil && (task.Status == "running" || task.Status == "cancelling") {
 					task.Status = "cancelling"
 					task.Cancel()
 				}
@@ -573,16 +669,19 @@ loop:
 			s.exit = "shutdown"
 			result = s.summary()
 		default:
-			err = errors.New("unknown command")
+			err = inputErr("unknown command")
 		}
 		if err != nil {
 			code := "ValueError"
-			if errors.Is(err, errBusy) {
-				code = "Busy"
+			if d := diagnostic(err); d["code"] != nil {
+				code = d["code"].(string)
 			}
 			s.error(request.ID, code, err.Error())
 		} else {
 			s.write(map[string]any{"type": "response", "request_id": request.ID, "success": true, "result": result})
+			if request.Command == "heartbeat" {
+				tr.emit("HEARTBEAT_SENT", "")
+			}
 			if startGate != nil {
 				close(startGate)
 			}
@@ -594,13 +693,12 @@ loop:
 	s.mu.Lock()
 	s.closing = true
 	for _, task := range s.tasks {
-		if task.Status == "running" || task.Status == "cancelling" {
+		if task != nil && (task.Status == "running" || task.Status == "cancelling") {
 			task.Cancel()
 		}
 	}
 	s.mu.Unlock()
 	s.wg.Wait()
-	tr.emit("WARN", "host_lost", "HostLost", map[string]any{"detail": s.exit})
 	s.write(map[string]any{"type": "event", "event": "shutdown", "data": s.summary()})
 }
 func (s *ipcServer) runGuarded(id string, fn func()) { defer s.wg.Done(); s.guardTask(id, fn) }
@@ -649,8 +747,8 @@ func readLimitedLine(r *bufio.Reader, limit int) ([]byte, error) {
 func (s *ipcServer) guardTask(id string, fn func()) {
 	defer func() {
 		if recover() != nil {
-			trace{root: s.root, p: s.policy.Log, id: id}.emit("ERROR", "internal_panic", "Internal", nil)
-			s.finish(id, errors.New("internal task error"), nil)
+			trace{root: s.root, p: s.policy.Log}.emit("INTERNAL_ERROR", "panic recovered in IPC task")
+			s.finish(id, tagErr(errInternal, "internal task error"), nil)
 		}
 	}()
 	fn()

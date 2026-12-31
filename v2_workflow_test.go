@@ -90,7 +90,7 @@ func TestV2Download32AndResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Status != "completed" || result.Size != int64(len(payload)) || result.SHA256 != hex.EncodeToString(sum[:]) || !result.ExpectedHashMatched {
+	if result.Status != "completed" || result.Size != int64(len(payload)) || result.SHA256 != hex.EncodeToString(sum[:]) || !result.ExpectedHashMatched || result.Verification.SHA256 != "passed" || result.Verification.Size != "passed" || result.Path != filepath.Join(root, "download", "sample.zip") {
 		t.Fatalf("result=%+v", result)
 	}
 	if got := requests.Load(); got < 33 {
@@ -127,20 +127,19 @@ func TestV2ParameterPrecedenceAndHashBinding(t *testing.T) {
 	}
 	section(user, "defaults")["url"] = "https://example.com/first.zip"
 	section(user, "defaults")["expected_sha256"] = strings.Repeat("a", 64)
-	section(user, "defaults")["destination"] = "custom"
 	policy.Hosts = []any{"example.com"}
 	params, err := resolveParams(user, nil, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if params.ExpectedSHA256 != strings.Repeat("a", 64) || params.Destination != "custom" {
+	if params.ExpectedSHA256 != strings.Repeat("a", 64) {
 		t.Fatalf("defaults=%+v", params)
 	}
 	params, err = resolveParams(user, map[string]any{"url": "https://example.com/other.zip", "threads": float64(16)}, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if params.ExpectedSHA256 != "" || params.Destination != "custom" || params.Threads != 16 {
+	if params.ExpectedSHA256 != "" || params.Threads != 16 {
 		t.Fatalf("override=%+v", params)
 	}
 	params, err = resolveParams(user, map[string]any{"url": "https://example.com/other.zip", "expected_sha256": strings.Repeat("b", 64)}, policy)
@@ -177,7 +176,7 @@ func TestV2OptionalHashAndFilePolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.ExpectedHashPresent || result.SHA256 == "" {
+	if result.ExpectedHashPresent || result.SHA256 == "" || result.Verification.SHA256 != "skipped" || result.Verification.ManifestSignature != "skipped" {
 		t.Fatalf("result=%+v", result)
 	}
 	policy.SHARequired = true
@@ -207,7 +206,7 @@ func TestV2SuccessCleanupSwitches(t *testing.T) {
 			}
 			cleanup := section(core, "cleanup")
 			cleanup["clear_state_on_success"] = !keep
-			section(core, "logging")["clear_on_success"] = !keep
+			section(core, "logging")["delete_on_success"] = !keep
 			cleanup["clear_temp_on_success"] = !keep
 			policy, err := parsePolicy(core)
 			if err != nil {
@@ -217,27 +216,43 @@ func TestV2SuccessCleanupSwitches(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			id := strings.Repeat("a", 32)
-			logPath := filepath.Join(root, "logs", logName(id))
-			if !keep {
-				trace{root: root, id: id, p: defaultLog()}.emit("INFO", "previous", "", nil)
-			}
-			result, err := runDownloadTask(context.Background(), root, params, core, policy, id, nil, nil)
+			result, err := runDownloadTask(context.Background(), root, params, core, policy, "", nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if result.Status != "completed" {
 				t.Fatalf("result=%+v", result)
 			}
+			// Orderly process exit applies text-log retention.
+			finalizeLog(root)
 			statePath := filepath.Join(root, "download", "state.json")
-			for _, path := range []string{statePath, logPath} {
-				_, err := os.Stat(path)
-				if keep && err != nil {
-					t.Fatalf("expected retained %s: %v", path, err)
+			if _, err := os.Stat(statePath); keep && err != nil {
+				t.Fatalf("expected retained state: %v", err)
+			} else if !keep && !os.IsNotExist(err) {
+				t.Fatalf("expected removed state: %v", err)
+			}
+			logs, err := filepath.Glob(filepath.Join(root, "logs", "*.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(logs) > 1 {
+				t.Fatalf("expected at most one log, got %v", logs)
+			}
+			if len(logs) == 1 {
+				content, err := os.ReadFile(logs[0])
+				if err != nil {
+					t.Fatal(err)
 				}
-				if !keep && !os.IsNotExist(err) {
-					t.Fatalf("expected removed %s: %v", path, err)
+				hasInfo := strings.Contains(string(content), " | INFO | ")
+				hasWarn := strings.Contains(string(content), " | WARN | ") || strings.Contains(string(content), " | ERROR | ")
+				if !keep && hasInfo {
+					t.Fatalf("INFO retained after orderly exit: %s", content)
 				}
+				if !hasWarn {
+					t.Fatalf("WARN-free log retained: %s", content)
+				}
+			} else if keep {
+				t.Fatal("expected retained log")
 			}
 			dirs, _ := filepath.Glob(filepath.Join(root, "download", "temp", "task_*"))
 			if keep && len(dirs) != 1 || !keep && len(dirs) != 0 {

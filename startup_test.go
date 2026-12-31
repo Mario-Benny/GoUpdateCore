@@ -2,9 +2,9 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -46,13 +46,51 @@ func TestStartupInitLayoutAndNoOverwrite(t *testing.T) {
 		t.Fatal("empty default URL should be valid", err)
 	}
 }
-func TestResolveDataRoot(t *testing.T) {
-	path, err := resolveDataRoot("relative 中文 space")
-	if err != nil || !filepath.IsAbs(path) || !strings.HasSuffix(path, "relative 中文 space") {
-		t.Fatalf("%q %v", path, err)
+func TestFixedExecutableRoot(t *testing.T) {
+	base := t.TempDir()
+	exeDir := filepath.Join(base, "中文 space")
+	if err := os.MkdirAll(exeDir, 0700); err != nil {
+		t.Fatal(err)
 	}
-	path, err = resolveDataRoot("")
-	if err != nil || !filepath.IsAbs(path) || !strings.HasSuffix(path, "GoUpdateCore") {
-		t.Fatalf("default %q %v", path, err)
+	fakeExe := filepath.Join(exeDir, "GoUpdateCore.exe")
+	if err := os.WriteFile(fakeExe, []byte("stub"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := resolveExecutable
+	resolveExecutable = func() (string, error) { return fakeExe, nil }
+	defer func() { resolveExecutable = old }()
+
+	root, err := executableRoot()
+	if err != nil || root != exeDir {
+		t.Fatalf("executableRoot=%q err=%v", root, err)
+	}
+	// The runtime root must not depend on the current working directory.
+	other := t.TempDir()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(other); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(wd) }()
+	got, err := resolveDataRoot()
+	if err != nil || got != exeDir {
+		t.Fatalf("resolveDataRoot=%q err=%v", got, err)
+	}
+	if err := checkWritableRoot(fakeExe); !errors.Is(err, errFile) {
+		t.Fatalf("unwritable root accepted: %v", err)
+	}
+	if err := checkWritableRoot(exeDir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExecutableRootError(t *testing.T) {
+	old := resolveExecutable
+	resolveExecutable = func() (string, error) { return "", errors.New("missing executable") }
+	defer func() { resolveExecutable = old }()
+	if _, err := executableRoot(); !errors.Is(err, errFile) {
+		t.Fatalf("expected errFile, got %v", err)
 	}
 }

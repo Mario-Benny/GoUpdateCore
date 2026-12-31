@@ -4,29 +4,28 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 )
 
-type specColumn struct {
-	Name string `json:"name"`
-	Type string `json:"type"`
-}
-type specEvent struct {
-	Name     string   `json:"name"`
-	Required []string `json:"required_fields"`
+type specLogEvent struct {
+	Name    string `json:"name"`
+	Level   string `json:"level"`
+	Message string `json:"message"`
 }
 type logSpec struct {
-	SchemaVersion int          `json:"schema_version"`
-	CoreVersion   string       `json:"core_version"`
-	Modules       []string     `json:"modules"`
-	Columns       []specColumn `json:"columns"`
-	Events        []specEvent  `json:"events"`
+	SchemaVersion int            `json:"schema_version"`
+	CoreVersion   string         `json:"core_version"`
+	ConfigSchema  int            `json:"config_schema"`
+	Format        string         `json:"format"`
+	Separator     string         `json:"separator"`
+	Levels        []string       `json:"levels"`
+	Events        []specLogEvent `json:"events"`
 }
 type codeSpec struct {
-	Code     string `json:"code"`
-	Category string `json:"category"`
+	Code             string `json:"code"`
+	Category         string `json:"category"`
+	DefaultRetryable bool   `json:"default_retryable"`
 }
 type errorSpec struct {
 	SchemaVersion int        `json:"schema_version"`
@@ -54,111 +53,78 @@ func TestDiagnosticSpecsMatchSource(t *testing.T) {
 	if err := json.Unmarshal(errData, &es); err != nil {
 		t.Fatal(err)
 	}
-	if ls.SchemaVersion != logSchema || ls.CoreVersion != version {
-		t.Fatalf("log spec version mismatch: %d %s vs %d %s", ls.SchemaVersion, ls.CoreVersion, logSchema, version)
+	if ls.SchemaVersion != logSchema || ls.CoreVersion != version || ls.ConfigSchema != configSchema {
+		t.Fatalf("log spec version mismatch: %d %s %d vs %d %s %d", ls.SchemaVersion, ls.CoreVersion, ls.ConfigSchema, logSchema, version, configSchema)
+	}
+	if ls.Format != "text" || ls.Separator != " | " {
+		t.Fatalf("log format mismatch: %q %q", ls.Format, ls.Separator)
+	}
+	if strings.Join(ls.Levels, ",") != "INFO,WARN,ERROR" {
+		t.Fatalf("log levels mismatch: %v", ls.Levels)
+	}
+	for _, stale := range []string{`"columns"`, `"csv"`, "log_diagnostics_lost", "log_retention_exceeded", "clear_on_success", "max_total_mb"} {
+		if strings.Contains(strings.ToLower(string(logData)), strings.ToLower(stale)) {
+			t.Fatalf("stale CSV-era field in log spec: %s", stale)
+		}
+	}
+	events := map[string]specLogEvent{}
+	for _, e := range ls.Events {
+		if _, exists := events[e.Name]; exists {
+			t.Fatal("duplicate LOG event", e.Name)
+		}
+		events[e.Name] = e
+	}
+	for name, def := range logEvents {
+		spec, ok := events[name]
+		if !ok {
+			t.Fatalf("source LOG event %q missing from log_schema.json", name)
+		}
+		if spec.Level != def.Level || spec.Message != def.Message {
+			t.Fatalf("LOG event %q mismatch: spec=%+v source=%+v", name, spec, def)
+		}
+		delete(events, name)
+	}
+	if len(events) != 0 {
+		t.Fatalf("unknown LOG events in spec: %v", events)
 	}
 	if es.SchemaVersion != 1 || es.CoreVersion != version || es.Protocol != protocolVersion {
 		t.Fatalf("error spec version mismatch: %+v", es)
-	}
-	if len(ls.Columns) != len(columns) {
-		t.Fatalf("column count %d vs %d", len(ls.Columns), len(columns))
-	}
-	for i, c := range ls.Columns {
-		if c.Name != columns[i] {
-			t.Fatalf("column %d: %s vs %s", i, c.Name, columns[i])
-		}
-	}
-	modules := map[string]bool{}
-	for _, m := range ls.Modules {
-		modules[m] = true
-	}
-	events := map[string]bool{}
-	for _, e := range ls.Events {
-		prefix, _, ok := strings.Cut(e.Name, "_")
-		if !ok {
-			t.Fatal("event name must have a module prefix:", e.Name)
-		}
-		if !modules[prefix] {
-			t.Fatal("event module not declared:", e.Name)
-		}
-		if events[e.Name] {
-			t.Fatal("duplicate event", e.Name)
-		}
-		for _, key := range e.Required {
-			if !strings.Contains(" "+strings.Join(columns, " ")+" ", " "+key+" ") {
-				t.Fatal("unknown CSV requirement", e.Name, key)
-			}
-		}
-		events[e.Name] = true
-	}
-	codes := map[string]bool{}
-	for _, c := range es.Codes {
-		if codes[c.Code] {
-			t.Fatal("duplicate code", c.Code)
-		}
-		codes[c.Code] = true
-	}
-	for _, c := range es.LogOnlyCodes {
-		if codes[c.Code] {
-			t.Fatal("duplicate log-only code", c.Code)
-		}
-		codes[c.Code] = true
 	}
 	cats := map[string]bool{}
 	for _, c := range es.Categories {
 		cats[c] = true
 	}
+	wantCats := []string{"network", "http", "verification", "filesystem", "config", "cancelled", "busy", "internal"}
+	if len(cats) != len(wantCats) {
+		t.Fatalf("category count %d vs %d", len(cats), len(wantCats))
+	}
+	codes := map[string]codeSpec{}
 	for _, c := range es.Codes {
+		if _, exists := codes[c.Code]; exists {
+			t.Fatal("duplicate diagnostic code", c.Code)
+		}
 		if !cats[c.Category] {
 			t.Fatal("unknown category", c.Category)
 		}
+		codes[c.Code] = c
 	}
-	for _, c := range es.LogOnlyCodes {
-		if !cats[c.Category] {
-			t.Fatal("unknown log-only category", c.Category)
+	for code, meta := range errorCategories {
+		spec, ok := codes[code]
+		if !ok {
+			t.Fatalf("source diagnostic code %q missing from error_codes.json", code)
 		}
+		if spec.Category != meta.category || spec.DefaultRetryable != meta.retryable {
+			t.Fatalf("diagnostic code %q mismatch: spec=%+v source=%+v", code, spec, meta)
+		}
+		delete(codes, code)
 	}
-
-	emitRe := regexp.MustCompile(`emit\("(?:DEBUG|INFO|WARN|ERROR|FATAL)", "([a-z_]+)"`)
-	stageRe := regexp.MustCompile(`stage\("([a-z_]+)"`)
-	eventAssignRe := regexp.MustCompile(`event := "([a-z_]+)"`)
-	codeRe := regexp.MustCompile(`"(ValueError|Busy|Cancelled|NetworkError|HTTPError|RateLimited|VerificationFailed|DiskFull|FileError|Internal|Retry|HostLost|CorruptState|PostPublishState|PostPublishCleanup)"`)
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
+	if len(codes) != 0 {
+		t.Fatalf("unknown diagnostic codes in spec: %v", codes)
 	}
-	foundEvents, foundCodes := map[string]bool{}, map[string]bool{}
-	for _, path := range files {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s := string(b)
-		for _, re := range []*regexp.Regexp{emitRe, stageRe, eventAssignRe} {
-			for _, m := range re.FindAllStringSubmatch(s, -1) {
-				foundEvents[m[1]] = true
-			}
-		}
-		for _, m := range codeRe.FindAllStringSubmatch(s, -1) {
-			foundCodes[m[1]] = true
-		}
+	if len(es.LogOnlyCodes) != 0 {
+		t.Fatalf("v1.2.0 defines no log-only codes: %v", es.LogOnlyCodes)
 	}
-	for e := range foundEvents {
-		if !events[e] {
-			t.Fatalf("source event %q missing from log_schema.json", e)
-		}
-	}
-	for c := range foundCodes {
-		if !codes[c] {
-			t.Fatalf("source code %q missing from error_codes.json", c)
-		}
-	}
-	for c := range codes {
-		if !foundCodes[c] {
-			t.Fatalf("spec code %q not used in source", c)
-		}
+	if strings.Contains(string(errData), "schema_version other than 3") {
+		t.Fatal("error spec still references config schema 3")
 	}
 }

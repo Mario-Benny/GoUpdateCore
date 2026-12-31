@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 
@@ -37,15 +36,15 @@ type parsedVersion struct {
 func parseVersion(raw string) (parsedVersion, error) {
 	var v parsedVersion
 	if len(raw) > 256 {
-		return v, errors.New("version too long")
+		return v, inputErr("version too long")
 	}
 	m := versionPattern.FindStringSubmatch(strings.TrimSpace(raw))
 	if m == nil {
-		return v, errors.New("unsupported version")
+		return v, inputErr("unsupported version")
 	}
 	parts := strings.Split(m[1], ".")
 	if len(parts) > len(v.parts) {
-		return v, errors.New("too many version segments")
+		return v, inputErr("too many version segments")
 	}
 	for i, s := range parts {
 		v.parts[i] = strings.TrimLeft(s, "0")

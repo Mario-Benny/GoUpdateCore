@@ -20,16 +20,16 @@ func updateState(root string, patch map[string]any) error {
 			if e = json.Unmarshal(b, &state); e != nil || state == nil {
 				quarantine := fmt.Sprintf("%s.corrupt.%d", path, time.Now().UnixNano())
 				if moveErr := os.Rename(path, quarantine); moveErr != nil {
-					return fmt.Errorf("corrupt state: %w; quarantine: %v", e, moveErr)
+					return fmt.Errorf("%w: corrupt state quarantine failed: %v", errCorruptState, moveErr)
 				}
 				state = map[string]any{"schema_version": 2}
-				logRuntime(root, "state_recovered", "CorruptState")
+				logRuntime(root, "STATE_CORRUPTED", "quarantined="+filepath.Base(quarantine))
 			}
 		} else if !errors.Is(e, os.ErrNotExist) {
 			return e
 		}
 		if state["schema_version"] != float64(2) && state["schema_version"] != 2 {
-			return errors.New("unsupported state schema")
+			return tagErr(errInput, "unsupported state schema")
 		}
 		if patch["status"] == "running" {
 			state = map[string]any{"schema_version": 2}
@@ -40,8 +40,12 @@ func updateState(root string, patch map[string]any) error {
 		return atomicJSON(path, state)
 	})
 }
+
 func readDownloadState(root string) (map[string]any, error) {
 	path := filepath.Join(root, "download", "state.json")
+	if err := checkExistingDir(filepath.Dir(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	b, err := readBounded(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string]any{"schema_version": 2, "status": "idle"}, nil
@@ -50,14 +54,15 @@ func readDownloadState(root string) (map[string]any, error) {
 		return nil, err
 	}
 	var state map[string]any
-	if err = json.Unmarshal(b, &state); err != nil {
-		return nil, fmt.Errorf("%w: %w", errCorruptState, err)
+	if err = json.Unmarshal(b, &state); err != nil || state == nil {
+		return nil, fmt.Errorf("%w: %v", errCorruptState, err)
 	}
 	if state["schema_version"] != float64(2) {
-		return nil, errors.New("unsupported download state schema")
+		return nil, tagErr(errInput, "unsupported download state schema")
 	}
 	return state, nil
 }
+
 func clearDownloadState(root string) error {
 	return withStateLock(root, func() error {
 		err := os.Remove(filepath.Join(root, "download", "state.json"))
@@ -67,8 +72,6 @@ func clearDownloadState(root string) error {
 		return err
 	})
 }
-
-var errBusy = errors.New("busy: another download or clean is active")
 
 func withStateLock(root string, fn func() error) error {
 	dir := filepath.Join(root, "download")
@@ -80,16 +83,16 @@ func withStateLock(root string, fn func() error) error {
 
 func withFileLock(ctx context.Context, path string, fn func() error) error {
 	if fn == nil {
-		return errors.New("nil state transaction")
+		return inputErr("nil state transaction")
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		err := withTryFileLock(path, fn)
-		if err != errBusy {
+		if !errors.Is(err, errBusy) {
 			return err
 		}
 		if time.Now().After(deadline) {
-			return errors.New("file lock timeout")
+			return tagErr(errBusy, "file lock timeout")
 		}
 		select {
 		case <-ctx.Done():
@@ -98,13 +101,14 @@ func withFileLock(ctx context.Context, path string, fn func() error) error {
 		}
 	}
 }
+
 func readBounded(path string) ([]byte, error) {
 	st, e := os.Lstat(path)
 	if e != nil {
 		return nil, e
 	}
-	if !st.Mode().IsRegular() {
-		return nil, errors.New("unsafe data file")
+	if !st.Mode().IsRegular() || redirected(st) {
+		return nil, tagErr(errFile, "unsafe data file")
 	}
 	f, e := os.Open(path)
 	if e != nil {
@@ -113,10 +117,11 @@ func readBounded(path string) ([]byte, error) {
 	defer f.Close()
 	b, e := io.ReadAll(io.LimitReader(f, 1<<20+1))
 	if len(b) > 1<<20 {
-		return nil, errors.New("data file exceeds 1 MiB")
+		return nil, tagErr(errFile, "data file exceeds 1 MiB")
 	}
 	return b, e
 }
+
 func safeDir(path string) error {
 	path = filepath.Clean(path)
 	parent := filepath.Dir(path)
@@ -135,15 +140,16 @@ func safeDir(path string) error {
 	if e != nil {
 		return e
 	}
-	if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-		return errors.New("unsafe directory")
+	if !st.IsDir() || redirected(st) {
+		return tagErr(errFile, "unsafe directory")
 	}
 	return nil
 }
+
 func space(path string, n int64) error {
 	free, e := freeBytes(path)
 	if e != nil {
-		return e
+		return tagErr(errFile, "cannot determine free disk space: %v", e)
 	}
 	if n < 0 || uint64(n) > free {
 		return errSpace
@@ -151,11 +157,8 @@ func space(path string, n int64) error {
 	return nil
 }
 
-var errCorruptState = errors.New("corrupt download state")
-var errCorruptResume = errors.New("corrupt resume state")
-
-// Report an abandoned snapshot only after confirming there is no current owner.
-// Re-read under the download lock to avoid labelling a newly finished task stale.
+// observedState reports a running state as interrupted only when no live
+// download lock owner exists.
 func observedState(root string) (map[string]any, error) {
 	state, err := readDownloadState(root)
 	if err != nil || state["status"] != "running" {
@@ -182,10 +185,28 @@ func withTryFileLock(path string, fn func() error) error {
 	st, e := os.Lstat(path)
 	if e == nil {
 		if !st.Mode().IsRegular() || !singleLink(path) {
-			return errors.New("unsafe lock file")
+			return tagErr(errFile, "unsafe lock file")
 		}
 	} else if !os.IsNotExist(e) {
 		return e
 	}
 	return platformTryLock(path, fn)
+}
+
+// checkExistingDir validates each existing ancestor without creating directories.
+func checkExistingDir(path string) error {
+	path = filepath.Clean(path)
+	if parent := filepath.Dir(path); parent != path {
+		if err := checkExistingDir(parent); err != nil {
+			return err
+		}
+	}
+	st, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() || redirected(st) {
+		return tagErr(errFile, "unsafe runtime directory: %s", path)
+	}
+	return nil
 }

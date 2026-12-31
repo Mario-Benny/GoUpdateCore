@@ -109,7 +109,7 @@ func TestCustomThreadsSmallAndChangedResume(t *testing.T) {
 	if err := atomicJSON(filepath.Join(dir, "resume.json"), resumeState{Schema: 1, Asset: a, ETag: `"stable"`, Threads: 4}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "part_00"), bytes.Repeat([]byte("bad"), 100), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "part_00.part"), bytes.Repeat([]byte("bad"), 100), 0600); err != nil {
 		t.Fatal(err)
 	}
 	result, err := runDownloadTask(context.Background(), root, params, core, policy, "", nil, nil)
@@ -122,7 +122,7 @@ func TestCustomThreadsSmallAndChangedResume(t *testing.T) {
 	smallRoot := t.TempDir()
 	small := asset{Name: "small.zip", URL: server.URL + "/small.zip", Size: int64(len(payload)), SHA256: hex.EncodeToString(sum[:])}
 	actual, reason := 64, ""
-	_, err = downloadWithSettingsDetailed(context.Background(), server.Client(), small, smallRoot, smallRoot, 64, 0, true, true, true, false, nil, nil, func(n int, why string) { actual, reason = n, why }, nil)
+	_, err = downloadWithSettingsDetailed(context.Background(), server.Client(), small, smallRoot, 64, 0, true, true, true, false, nil, nil, func(n int, why string) { actual, reason = n, why }, nil)
 	if err != nil || actual >= 64 || reason == "" {
 		t.Fatalf("small downgrade %d %q %v", actual, reason, err)
 	}

@@ -27,7 +27,7 @@ func TestV2CleanDryRunNormalAndAll(t *testing.T) {
 	if err := atomicJSON(filepath.Join(valid, "resume.json"), resumeState{Schema: 1, Asset: a, ETag: `"stable"`, Threads: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(valid, "part_00"), []byte("12345"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(valid, "part_00.part"), []byte("12345"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(bad, "resume.json"), []byte("{broken"), 0600); err != nil {

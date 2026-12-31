@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -20,6 +19,7 @@ type httpFailure struct {
 }
 
 func (h *httpFailure) Error() string { return fmt.Sprintf("HTTP %d", h.status) }
+
 func responseError(r *http.Response) *httpFailure {
 	n := r.StatusCode
 	h := r.Header
@@ -39,38 +39,119 @@ func responseError(r *http.Response) *httpFailure {
 	return &httpFailure{n, limited || n == 408 || n == 500 || n == 502 || n == 503 || n == 504, min(60*time.Second, max(0, d))}
 }
 
-var errSpace = errors.New("insufficient disk space")
+// taggedError keeps a human-readable message while attaching a typed
+// classification. Classification never depends on the message text.
+type taggedError struct {
+	kind error
+	msg  string
+}
 
+func (e *taggedError) Error() string { return e.msg }
+func (e *taggedError) Unwrap() error { return e.kind }
+
+func tagErr(kind error, format string, args ...any) error {
+	return &taggedError{kind: kind, msg: fmt.Sprintf(format, args...)}
+}
+
+func inputErr(format string, args ...any) error {
+	return tagErr(errInput, format, args...)
+}
+
+// Typed sentinel errors are the only input to diagnostic classification.
+// External message text (paths, URLs, headers, filenames) is never inspected.
+var (
+	errBusy          = errors.New("busy: another download or clean is active")
+	errSpace         = errors.New("insufficient disk space")
+	errInput         = errors.New("invalid input")
+	errFile          = errors.New("file operation failed")
+	errVerification  = errors.New("verification failed")
+	errSignature     = tagErr(errVerification, "signature verification failed")
+	errTargetExists  = tagErr(errFile, "output file already exists")
+	errProxy         = errors.New("proxy connection failed")
+	errNetwork       = errors.New("network request failed")
+	errInternal      = errors.New("internal task error")
+	errCorruptState  = tagErr(errInput, "corrupt download state")
+	errCorruptResume = tagErr(errInput, "corrupt resume state")
+)
+
+// diagnostic maps typed errors to the stable IPC v4 error contract. It must
+// never inspect message wording: message text can be influenced externally.
 func diagnostic(e error) map[string]any {
+	if e == nil {
+		e = errInternal
+	}
 	code, cat, retry := "Internal", "internal", false
 	var status any
+	msg := e.Error()
 	var h *httpFailure
 	var pe *os.PathError
 	var ne net.Error
-	msg := e.Error()
 	switch {
 	case errors.Is(e, context.Canceled):
-		code, cat = "Cancelled", "cancelled"
+		code, cat, retry = "Cancelled", "cancelled", false
+	case errors.Is(e, context.DeadlineExceeded):
+		code, cat, retry = "NetworkError", "network", true
+		msg = "network request failed"
 	case errors.Is(e, errBusy):
 		code, cat, retry = "Busy", "busy", true
 	case errors.Is(e, errSpace):
-		code, cat = "DiskFull", "filesystem"
+		code, cat, retry = "DiskFull", "filesystem", false
+	case errors.Is(e, errSignature), errors.Is(e, errVerification):
+		code, cat, retry = "VerificationFailed", "verification", false
+	case errors.Is(e, errTargetExists), errors.Is(e, errFile):
+		code, cat, retry = "FileError", "filesystem", false
+	case errors.Is(e, errProxy):
+		code, cat, retry = "NetworkError", "network", false
 	case errors.As(e, &h):
 		code, cat, retry, status = "HTTPError", "http", h.retry, h.status
-		if h.status == 429 || h.status == 403 && retry {
+		if h.status == 429 || h.status == 403 && h.retry {
 			code = "RateLimited"
 		}
+	case errors.Is(e, errInput):
+		code, cat, retry = "ValueError", "config", false
+	case errors.Is(e, errNetwork):
+		code, cat, retry = "NetworkError", "network", retryable(e)
+		msg = "network request failed"
 	case errors.As(e, &pe):
-		code, cat = "FileError", "filesystem"
+		code, cat, retry = "FileError", "filesystem", false
 	case errors.As(e, &ne) || errors.Is(e, io.ErrUnexpectedEOF) || errors.Is(e, io.EOF):
 		code, cat, retry = "NetworkError", "network", retryable(e)
 		msg = "network request failed"
-	case strings.Contains(msg, "SHA-256") || strings.Contains(msg, "signature") || strings.Contains(msg, "ETag") || strings.Contains(msg, "mismatch") || strings.Contains(msg, "Content-Range"):
-		code, cat = "VerificationFailed", "verification"
-	case strings.Contains(msg, "output file") || strings.Contains(msg, "unsafe") || strings.Contains(msg, "link"):
-		code, cat = "FileError", "filesystem"
-	case msg != "internal task error":
-		code, cat = "ValueError", "config"
+	default:
+		code, cat, retry = "Internal", "internal", false
 	}
 	return map[string]any{"category": cat, "code": code, "retryable": retry, "http_status": status, "message": safeField(msg)}
+}
+
+// errorCategories is the static code-to-category table used when the IPC
+// layer already knows the stable error code it must return. The message is
+// carried only for display and never influences classification.
+var errorCategories = map[string]struct {
+	category  string
+	retryable bool
+}{
+	"ValueError":         {"config", false},
+	"Busy":               {"busy", true},
+	"Cancelled":          {"cancelled", false},
+	"NetworkError":       {"network", false},
+	"HTTPError":          {"http", false},
+	"RateLimited":        {"http", true},
+	"VerificationFailed": {"verification", false},
+	"DiskFull":           {"filesystem", false},
+	"FileError":          {"filesystem", false},
+	"Internal":           {"internal", false},
+}
+
+func diagnosticForCode(code, msg string) map[string]any {
+	meta, ok := errorCategories[code]
+	if !ok {
+		code, meta = "Internal", errorCategories["Internal"]
+	}
+	return map[string]any{"category": meta.category, "code": code, "retryable": meta.retryable, "http_status": nil, "message": safeField(msg)}
+}
+
+// safeField redacts credential-shaped text, repairs invalid UTF-8, escapes
+// control characters and limits the length of diagnostic text.
+func safeField(s string) string {
+	return escapeLogText(redactText(s, 512))
 }

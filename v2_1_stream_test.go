@@ -76,7 +76,7 @@ func TestV21UnknownLengthStreamAndCancelRestart(t *testing.T) {
 	if err == nil {
 		t.Fatal("stream cancellation ignored")
 	}
-	parts, _ := filepath.Glob(filepath.Join(root, "download", "temp", "task_*", "part_00"))
+	parts, _ := filepath.Glob(filepath.Join(root, "download", "temp", "task_*", "part_00.part"))
 	if len(parts) == 0 {
 		t.Fatal("partial stream not retained")
 	}
@@ -91,7 +91,7 @@ func TestV21UnknownLengthStreamAndCancelRestart(t *testing.T) {
 	if err != nil || !bytes.Equal(data, payload) {
 		t.Fatalf("stream bytes: %v", err)
 	}
-	parts, _ = filepath.Glob(filepath.Join(root, "download", "temp", "task_*", "part_00"))
+	parts, _ = filepath.Glob(filepath.Join(root, "download", "temp", "task_*", "part_00.part"))
 	if len(parts) != 0 {
 		t.Fatal("stream temp not cleaned")
 	}

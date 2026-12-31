@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,63 +19,67 @@ import (
 	"unicode/utf8"
 )
 
-func TestCSVConcurrencyAndRetention(t *testing.T) {
+func TestTextLogConcurrencyAndFormat(t *testing.T) {
 	root := t.TempDir()
-	id := strings.Repeat("a", 32)
-	tr := trace{root: root, id: id, p: defaultLog(), req: "https://u:p@host/token"}
+	tr := trace{root: root, p: defaultLog()}
 	var wg sync.WaitGroup
 	for i := 0; i < 32; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			tr.emit("INFO", "download_started", "", map[string]any{"detail": "a,\"b\"\nc"})
+			tr.emit("DOWNLOAD_STARTED", "a|\"b\"\nc")
 		}()
 	}
 	wg.Wait()
-	flushLogs()
-	path := filepath.Join(root, "logs", logName(id))
-	data, e := os.ReadFile(path)
-	if e != nil {
-		t.Fatal(e)
+
+	logDir := filepath.Join(root, "logs")
+	files, err := os.ReadDir(logDir)
+	if err != nil || len(files) != 1 || !strings.HasSuffix(files[0].Name(), ".log") {
+		t.Fatalf("expected exactly one .log file: %v %v", files, err)
 	}
-	rows, e := csv.NewReader(bytes.NewReader(data)).ReadAll()
-	if e != nil || len(rows) != 33 || len(rows[0]) != 24 || bytes.Contains(data, []byte("u:p")) {
-		t.Fatalf("bad CSV %v %d", e, len(rows))
+	path := filepath.Join(logDir, files[0].Name())
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	prev := 0
-	for _, r := range rows[1:] {
-		n, _ := strconv.Atoi(r[2])
-		if n <= prev || r[23] != "a,\"b\"\nc" || r[14] != "" || r[4] != "1.1.0" {
-			t.Fatal(r)
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	if len(lines) != 32 {
+		t.Fatalf("expected 32 lines, got %d", len(lines))
+	}
+	for _, line := range lines {
+		parts := strings.SplitN(line, " | ", 5)
+		if len(parts) != 5 || parts[1] != "INFO" || parts[2] != "DOWNLOAD_STARTED" || parts[3] != "Download started" {
+			t.Fatalf("bad log line: %q", line)
 		}
-		prev = n
-		if _, e := time.Parse(time.RFC3339Nano, r[1]); e != nil {
-			t.Fatal(e)
+		if _, err := time.Parse("2006-01-02T15:04:05.000-07:00", parts[0]); err != nil {
+			t.Fatalf("bad timestamp: %q: %v", parts[0], err)
+		}
+		if parts[4] != `a\u007c"b"\nc` {
+			t.Fatalf("bad escaped detail: %q", parts[4])
 		}
 	}
-	tr.p.Bytes = 700
-	tr.p.Count = 2
-	for i := 0; i < 20; i++ {
-		tr.emit("WARN", "network_retry", "Retry", nil)
+	// Keep the file for inspection after the ERROR record below.
+	tr.p.DeleteOnSuccess = false
+	tr.p.RemoveInfoOnFailure = false
+	tr.emit("UNKNOWN_EVENT", "https://u:p@host/token")
+	tr.emit("HEARTBEAT_SENT", "")
+	tr.p.RecordHeartbeat = false
+	tr.emit("HEARTBEAT_RECEIVED", "")
+
+	data, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	flushLogs()
-	files, _ := os.ReadDir(filepath.Dir(path))
-	if len(files) != 2 {
-		t.Fatal(files)
+	if !strings.Contains(string(data), " | ERROR | INTERNAL_ERROR | Internal core error | [redacted]") {
+		t.Fatalf("unknown event or credential redaction failed: %s", data)
 	}
-	tr.remove()
-	flushLogs()
-	files, _ = os.ReadDir(filepath.Dir(path))
-	if len(files) != 0 {
-		t.Fatal(files)
+	if bytes.Contains(data, []byte("u:p")) || strings.Contains(string(data), "HEARTBEAT_RECEIVED") {
+		t.Fatalf("credential or suppressed heartbeat leaked: %s", data)
 	}
-	tr.root = filepath.Join(root, "bad")
-	os.WriteFile(tr.root, []byte("host"), 0600)
-	tr.emit("FATAL", "internal_panic", "Internal", nil)
-	flushLogs()
-	if b, _ := os.ReadFile(tr.root); string(b) != "host" {
-		t.Fatal("log failure changed host file")
+	if n := strings.Count(string(data), "HEARTBEAT_SENT"); n != 1 {
+		t.Fatalf("heartbeat sent count=%d", n)
 	}
+	finalizeLog(root)
 }
 func TestLooseVersions(t *testing.T) {
 	for _, pair := range [][2]string{{"1.2.10", "1.3.0"}, {"1.10.0", "2.0.0"}, {"2026.12.25", "2026.12.26"}, {"100", "101"}, {"1.2.3.4", "1.2.3.5"}, {"1Alpha1", "1Beta"}, {"1-beta", "1RC2"}, {"1RC2", "1"}, {"99999999999999999999", "100000000000000000000"}} {
@@ -186,7 +188,7 @@ func TestHostTimeoutAndBrokenPipe(t *testing.T) {
 			if mode == "heartbeat_timeout" {
 				var frame map[string]any
 				d := json.NewDecoder(&b)
-				if d.Decode(&frame) != nil || frame["seq"] != float64(1) || frame["protocol_version"] != float64(3) || frame["data"].(map[string]any)["config_schema"] != float64(3) {
+				if d.Decode(&frame) != nil || frame["seq"] != float64(1) || frame["protocol_version"] != float64(protocolVersion) || frame["data"].(map[string]any)["config_schema"] != float64(configSchema) {
 					t.Fatal(frame)
 				}
 				if d.Decode(&frame) != nil || frame["seq"] != float64(2) || frame["event"] != "shutdown" {
@@ -274,14 +276,14 @@ func TestRetryCancellationAndLimits(t *testing.T) {
 	}
 	file := filepath.Join(root, "user")
 	os.WriteFile(file, []byte("safe"), 0600)
-	alias := filepath.Join(dir, "part_00")
+	alias := filepath.Join(dir, "part_00.part")
 	if e := os.Link(file, alias); e != nil {
 		t.Fatal(e)
 	}
 	if singleLink(alias) {
 		t.Fatal("hard link accepted")
 	}
-	if hostGone(os.Getpid()) {
+	if hostGone(os.Getpid()) != hostAlive {
 		t.Fatal("live host reported dead")
 	}
 }

@@ -77,7 +77,7 @@ func fetchContext(ctx context.Context, raw string, hosts []any, limit int64, cor
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errNetwork, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
@@ -85,17 +85,17 @@ func fetchContext(ctx context.Context, raw string, hosts []any, limit int64, cor
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errNetwork, err)
 	}
 	if int64(len(body)) > limit {
-		return nil, errors.New("response too large")
+		return nil, inputErr("response too large")
 	}
 	return body, nil
 }
 
 func resolveResource(ctx context.Context, params taskParams, core map[string]any, policy corePolicy) (resourceInfo, error) {
 	if params.URL == "" && params.ManifestURL == "" {
-		return resourceInfo{}, errors.New("URL or manifest_url required")
+		return resourceInfo{}, inputErr("URL or manifest_url required")
 	}
 	if params.URL == "" {
 		return resolveManifest(ctx, params, core, policy)
@@ -119,7 +119,7 @@ func resolveResource(ctx context.Context, params taskParams, core map[string]any
 		if disposition != "" {
 			_, m, e := mime.ParseMediaType(disposition)
 			if e != nil {
-				return resourceInfo{}, errors.New("invalid Content-Disposition")
+				return resourceInfo{}, inputErr("invalid Content-Disposition")
 			}
 			name = m["filename"]
 		}
@@ -130,7 +130,7 @@ func resolveResource(ctx context.Context, params taskParams, core map[string]any
 			return resourceInfo{}, err
 		}
 	}
-	if err = validResourceName(name, policy); err != nil {
+	if err = validResourceName(name); err != nil {
 		return resourceInfo{}, err
 	}
 	origin := "computed"
@@ -178,7 +178,7 @@ func probeSize(ctx context.Context, raw string, core map[string]any, policy core
 			return resp.ContentLength, nil
 		}
 		if resp.StatusCode == 200 && resp.ContentLength > policy.MaxSize {
-			return 0, errors.New("resource exceeds max_file_size_mb")
+			return 0, inputErr("resource exceeds max_file_size_mb")
 		}
 	}
 	req, err = http.NewRequestWithContext(ctx, "GET", raw, nil)
@@ -189,7 +189,7 @@ func probeSize(ctx context.Context, raw string, core map[string]any, policy core
 	req.Header.Set("Accept-Encoding", "identity")
 	resp, err = client.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w: %w", errNetwork, err)
 	}
 	defer resp.Body.Close()
 	if len(disp) > 0 && resp.Header.Get("Content-Disposition") != "" {
@@ -199,7 +199,7 @@ func probeSize(ctx context.Context, raw string, core map[string]any, policy core
 	if resp.StatusCode == 206 {
 		match := contentRangeTotal.FindStringSubmatch(resp.Header.Get("Content-Range"))
 		if len(match) != 2 {
-			return 0, errors.New("invalid Content-Range in size probe")
+			return 0, tagErr(errVerification, "invalid Content-Range in size probe")
 		}
 		size, err = strconv.ParseInt(match[1], 10, 64)
 		if err != nil {
@@ -216,7 +216,7 @@ func probeSize(ctx context.Context, raw string, core map[string]any, policy core
 		return 0, responseError(resp)
 	}
 	if size <= 0 || size > policy.MaxSize {
-		return 0, errors.New("invalid or oversized resource length")
+		return 0, inputErr("invalid or oversized resource length")
 	}
 	return size, nil
 }
@@ -233,25 +233,25 @@ func resolveManifest(ctx context.Context, params taskParams, core map[string]any
 		return resourceInfo{}, err
 	}
 	if !json.Valid(raw) || !utf8.Valid(raw) {
-		return resourceInfo{}, errors.New("invalid manifest JSON")
+		return resourceInfo{}, inputErr("invalid manifest JSON")
 	}
 	if fmt.Sprint(doc["schema_version"]) != "1" {
-		return resourceInfo{}, errors.New("invalid manifest schema")
+		return resourceInfo{}, inputErr("invalid manifest schema")
 	}
 	rawSig, present := doc["signature"]
 	sig, hasSig := rawSig.(map[string]any)
 	if present && !hasSig {
-		return resourceInfo{}, errors.New("invalid signature metadata")
+		return resourceInfo{}, tagErr(errSignature, "invalid signature metadata")
 	}
 	if policy.SignatureRequired && !hasSig {
-		return resourceInfo{}, errors.New("manifest signature required")
+		return resourceInfo{}, tagErr(errSignature, "manifest signature required")
 	}
 	if hasSig {
-		keys := section(section(core, "security"), "trusted_manifest_keys")
+		keys := params.TrustedManifestKeys
 		pub, errPub := base64.StdEncoding.DecodeString(str(keys, str(sig, "key_id")))
 		signature, errSig := base64.StdEncoding.DecodeString(str(sig, "value"))
 		if errPub != nil || errSig != nil || str(sig, "algorithm") != "ed25519" || len(pub) != ed25519.PublicKeySize || len(signature) != ed25519.SignatureSize {
-			return resourceInfo{}, errors.New("invalid signature metadata")
+			return resourceInfo{}, tagErr(errSignature, "invalid signature metadata")
 		}
 		delete(doc, "signature")
 		canonical, err := canonicalManifest(doc)
@@ -259,7 +259,7 @@ func resolveManifest(ctx context.Context, params taskParams, core map[string]any
 			return resourceInfo{}, err
 		}
 		if !ed25519.Verify(pub, canonical, signature) {
-			return resourceInfo{}, errors.New("manifest signature invalid")
+			return resourceInfo{}, tagErr(errSignature, "manifest signature invalid")
 		}
 	}
 	item := section(doc, "installer")
@@ -267,7 +267,7 @@ func resolveManifest(ctx context.Context, params taskParams, core map[string]any
 	if params.Filename != "" {
 		name = params.Filename
 	}
-	if err = validResourceName(name, policy); err != nil {
+	if err = validResourceName(name); err != nil {
 		return resourceInfo{}, err
 	}
 	sourceURL := str(item, "url")
@@ -276,12 +276,12 @@ func resolveManifest(ctx context.Context, params taskParams, core map[string]any
 	}
 	size, ok := number(item["size"])
 	if !ok || size <= 0 || size > policy.MaxSize {
-		return resourceInfo{}, errors.New("invalid manifest asset size")
+		return resourceInfo{}, inputErr("invalid manifest asset size")
 	}
 	hash := str(item, "sha256")
 	if params.ExpectedSHA256 != "" {
 		if hash != "" && !strings.EqualFold(hash, params.ExpectedSHA256) {
-			return resourceInfo{}, errors.New("manifest and explicit SHA-256 disagree")
+			return resourceInfo{}, inputErr("manifest and explicit SHA-256 disagree")
 		}
 		hash = params.ExpectedSHA256
 	}
@@ -296,20 +296,22 @@ func resolveManifest(ctx context.Context, params taskParams, core map[string]any
 	if params.ExpectedSHA256 != "" {
 		source = "explicit"
 	}
-	tracing(ctx).emit("INFO", "signature_checked", "", map[string]any{"detail": hasSig})
+	if hasSig {
+		tracing(ctx).emit("VERIFICATION_PASSED", "signature=ed25519")
+	}
 	return resourceInfo{HashSource: source, Signed: hasSig, Key: str(sig, "key_id"), Release: &releaseDetails{Notes: notes, Truncated: truncated, Format: "plain", Verified: hasSig && notes != ""}, Name: name, URL: sourceURL, Size: size, ExpectedSHA256: strings.ToLower(hash), Source: "manifest", Version: str(doc, "version")}, nil
 }
 
 func validateExpectedHash(hash string, required bool) error {
 	if hash == "" {
 		if required {
-			return errors.New("expected SHA-256 required")
+			return inputErr("expected SHA-256 required")
 		}
 		return nil
 	}
 	decoded, err := hex.DecodeString(hash)
 	if err != nil || len(decoded) != sha256.Size {
-		return errors.New("invalid expected SHA-256")
+		return inputErr("invalid expected SHA-256")
 	}
 	return nil
 }

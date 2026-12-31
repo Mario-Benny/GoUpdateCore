@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -13,15 +12,12 @@ import (
 	"time"
 )
 
-const version = "1.1.0"
+const version = "1.2.0"
 
 func main() {
-	defer flushLogs()
-	rootFlag := flag.String("data-root", "", "data root")
 	pid := flag.Int("host-pid", 0, "optional trusted host PID")
 	stdio := flag.Bool("stdio", false, "JSON Lines IPC")
 	urlFlag := flag.String("url", "", "resource URL")
-	destinationFlag := flag.String("destination", "", "output directory")
 	filenameFlag := flag.String("filename", "", "output filename")
 	patternFlag := flag.String("asset-pattern", "", "GitHub Release asset pattern")
 	threadsFlag := flag.Int("threads", 0, "target connections: 1 to configured max_threads")
@@ -35,22 +31,22 @@ func main() {
 	jsonKeyFlag := flag.String("version-json-key", "", "nested JSON version field")
 	allFlag := flag.Bool("all", false, "clean all eligible cache")
 	dryFlag := flag.Bool("dry-run", false, "list cache without deleting")
-	flag.Usage = func() { fmt.Fprint(os.Stdout, usage()) }
+	flag.Usage = func() { fmt.Fprint(os.Stderr, usage()) }
 	if err := flag.CommandLine.Parse(reorderFlags(os.Args[1:])); err != nil {
 		os.Exit(2)
 	}
 	args := flag.Args()
 	if len(args) == 0 && !(*stdio) {
-		fmt.Print(usage())
+		fmt.Fprint(os.Stderr, usage())
 		return
 	}
 	if len(args) > 0 && args[0] == "version" {
 		fmt.Println(version)
 		return
 	}
-	root, err := resolveDataRoot(*rootFlag)
+	root, err := resolveDataRoot()
 	if err != nil {
-		failCLI(root, err)
+		failCLI("", err, eventForError(err, "CORE_START_FAILED"))
 	}
 	if *stdio || len(args) > 0 && args[0] == "serve" {
 		s := ipcServer{root: root, in: os.Stdin, out: os.Stdout, startup: true, hostPID: *pid}
@@ -66,7 +62,6 @@ func main() {
 	explicit := map[string]any{}
 	names := map[string]func(){
 		"url":              func() { explicit["url"] = *urlFlag },
-		"destination":      func() { explicit["destination"] = *destinationFlag },
 		"filename":         func() { explicit["filename"] = *filenameFlag },
 		"asset-pattern":    func() { explicit["asset_pattern"] = *patternFlag },
 		"threads":          func() { explicit["threads"] = float64(*threadsFlag) },
@@ -88,39 +83,39 @@ func main() {
 	case "init":
 		created, err := initConfig(root)
 		if err != nil {
-			failCLI(root, err)
+			failCLI(root, err, eventForError(err, "CORE_START_FAILED"))
 		}
 		writeJSON(map[string]any{"created": created, "data_root": root})
 	case "validate":
 		if err := validateDetailed(root); err != nil {
-			failCLI(root, err)
+			failCLI(root, err, "CONFIG_INVALID")
 		}
 		writeJSON(map[string]any{"valid": true, "version": version})
 	case "check", "download":
 		user, core, err := loadConfig(root)
 		if err != nil {
-			failCLI(root, err)
+			failCLI(root, err, "CONFIG_INVALID")
 		}
 		policy, err := parsePolicy(core)
 		if err != nil {
-			failCLI(root, err)
+			failCLI(root, err, "CONFIG_INVALID")
 		}
 		params, err := resolveParams(user, explicit, policy)
 		if err != nil {
-			failCLI(root, err)
+			failCLI(root, err, "INVALID_INPUT")
 		}
 		progress, stage := cliProgress(os.Stderr)
 		tr := trace{root: root, p: policy.Log}
-		tr.emit("INFO", "core_started", "", nil)
-		defer tr.emit("INFO", "core_stopped", "", nil)
+		tr.emit("CORE_STARTED", "command="+args[0])
+		ctx := context.WithValue(context.Background(), traceKey{}, tr)
 		if args[0] == "check" {
-			checked, err := runVersionCheck(context.Background(), root, params, core, policy)
+			checked, err := runVersionCheck(ctx, root, params, core, policy)
 			if err != nil {
-				failCLI(root, err)
+				failCLI(root, err, eventForError(err, "CHECK_FAILED"))
 			}
 			if policy.AutoDownload && checked.Status == "update_available" && checked.Resource != nil {
 				checked.DownloadAttempted = true
-				downloaded, downloadErr := runDownloadTaskResolved(context.Background(), root, params, core, policy, "", checked.Resource, progress, func(status string, d, n int64) {
+				downloaded, downloadErr := runDownloadTaskResolved(ctx, root, params, core, policy, "", checked.Resource, progress, func(status string, d, n int64) {
 					stage(status, d, n)
 					if status == "download_started" {
 						checked.DownloadStarted = true
@@ -135,40 +130,53 @@ func main() {
 			}
 			writeJSON(checked)
 		} else {
-			result, err := runDownloadTask(context.Background(), root, params, core, policy, "", progress, stage)
+			result, err := runDownloadTask(ctx, root, params, core, policy, "", progress, stage)
 			if err != nil {
-				failCLI(root, err)
+				failCLI(root, err, eventForError(err, "DOWNLOAD_FAILED"))
 			}
 			writeJSON(result)
 		}
+		tr.emit("CORE_EXITED", "command="+args[0])
+		finalizeLogs()
 	case "clean":
 		_, cfg, e := loadConfig(root)
 		if e != nil {
-			failCLI(root, e)
+			failCLI(root, e, "CONFIG_INVALID")
 		}
-		p, _ := parsePolicy(cfg)
+		p, e := parsePolicy(cfg)
+		if e != nil {
+			failCLI(root, e, "CONFIG_INVALID")
+		}
 		tr := trace{root: root, p: p.Log}
-		tr.emit("INFO", "cache_clean_requested", "", nil)
+		tr.emit("CORE_STARTED", "command=clean")
 		result, err := runClean(root, *allFlag, *dryFlag)
 		if err != nil {
-			failCLI(root, err)
+			failCLI(root, err, eventForError(err, "CLEANUP_FAILED"))
 		}
-		tr.emit("INFO", "cache_clean_completed", "", nil)
+		tr.emit("CACHE_CLEANED", fmt.Sprintf("paths=%d bytes=%d", len(result.Paths), result.Bytes))
 		writeJSON(result)
+		tr.emit("CORE_EXITED", "command=clean")
+		finalizeLogs()
 	default:
-		failCLI(root, errors.New("unknown command"))
+		failCLI(root, inputErr("unknown command"), "INVALID_INPUT")
 	}
 }
 
-func failCLI(root string, err error) {
+func failCLI(root string, err error, event string) {
 	d := diagnostic(err)
 	p := defaultLog()
-	if _, c, e := loadConfig(root); e == nil {
-		policy, _ := parsePolicy(c)
-		p = policy.Log
+	if root != "" {
+		if _, c, e := loadConfig(root); e == nil {
+			if policy, pe := parsePolicy(c); pe == nil {
+				p = policy.Log
+			}
+		}
+		if event == "" {
+			event = "INTERNAL_ERROR"
+		}
+		trace{root: root, p: p}.emit(event, errorDetail(err))
+		finalizeLogs()
 	}
-	trace{root: root, p: p}.emit("ERROR", "cli_error", d["code"].(string), d)
-	flushLogs()
 	_ = json.NewEncoder(os.Stderr).Encode(d)
 	switch d["category"] {
 	case "busy":
@@ -182,14 +190,14 @@ func failCLI(root string, err error) {
 func writeJSON(v any) {
 	b, err := json.Marshal(v)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, safeField(err.Error()))
 		os.Exit(2)
 	}
 	fmt.Println(string(b))
 }
 
 func reorderFlags(args []string) []string {
-	valued := map[string]bool{"--host-pid": true, "--data-root": true, "--url": true, "--destination": true, "--filename": true,
+	valued := map[string]bool{"--host-pid": true, "--url": true, "--filename": true,
 		"--asset-pattern": true, "--threads": true, "--current-version": true, "--target-version": true,
 		"--expected-sha256": true, "--manifest-url": true, "--latest-version": true,
 		"--version-source": true, "--version-location": true, "--version-json-key": true}

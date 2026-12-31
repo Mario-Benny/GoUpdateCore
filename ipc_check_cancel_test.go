@@ -22,8 +22,8 @@ func TestIPCCheckCancelAndShutdown(t *testing.T) {
 	defer server.Close()
 	root := t.TempDir()
 	os.Mkdir(filepath.Join(root, "data"), 0700)
-	u := `{"schema_version":3,"defaults":{"url":"https://example.com/update.zip","threads":1}}`
-	c := `{"schema_version":3,"download":{"max_threads":32},"security":{"require_https":true,"allowed_hosts":["example.com"]},"network":{"proxy_mode":"direct"}}`
+	u := `{"schema_version":5,"defaults":{"url":"https://example.com/update.zip","threads":1}}`
+	c := `{"schema_version":5,"download":{"max_threads":32},"security":{"require_https":true,"allowed_hosts":["example.com"]},"network":{"proxy_mode":"direct"}}`
 	os.WriteFile(filepath.Join(root, "data", "userdata.json"), []byte(u), 0600)
 	os.WriteFile(filepath.Join(root, "data", "coredata.json"), []byte(c), 0600)
 	tr := http.DefaultTransport.(*http.Transport).Clone()
@@ -44,7 +44,7 @@ func TestIPCCheckCancelAndShutdown(t *testing.T) {
 	go func() { s.serve(); close(done) }()
 	reader := bufio.NewReader(outR)
 	send := func(id, command string, params map[string]any) {
-		b, _ := json.Marshal(map[string]any{"protocol_version": 3, "type": "request", "request_id": id, "command": command, "params": params})
+		b, _ := json.Marshal(map[string]any{"protocol_version": 4, "type": "request", "request_id": id, "command": command, "params": params})
 		inW.Write(append(b, '\n'))
 	}
 	next := func() map[string]any {

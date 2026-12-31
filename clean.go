@@ -15,15 +15,17 @@ type cleanResult struct {
 }
 
 var taskDirPattern = regexp.MustCompile(`^task_[0-9a-f]{16}$`)
-var partNamePattern = regexp.MustCompile(`^part_[0-9]{2}$`)
+var partNamePattern = regexp.MustCompile(`^part_[0-9]{2}\.part$`)
+var stateWritePattern = regexp.MustCompile(`^\.state-[0-9]+\.tmp$`)
+var stateCorruptPattern = regexp.MustCompile(`^state\.json\.corrupt\.[0-9]+$`)
 
 func cacheSize(path string) (int64, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return 0, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return 0, errors.New("cache link refused")
+	if redirected(info) {
+		return 0, tagErr(errFile, "cache link refused")
 	}
 	if !info.IsDir() {
 		return info.Size(), nil
@@ -47,8 +49,8 @@ func validTaskCache(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return false, errors.New("unsafe task cache path")
+	if !info.IsDir() || redirected(info) {
+		return false, tagErr(errFile, "unsafe task cache path")
 	}
 	stateName := "resume.json"
 
@@ -56,21 +58,17 @@ func validTaskCache(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	staleWrite := false
 	for _, entry := range entries {
 		name := entry.Name()
-		if name == stateName+".new" {
-			staleWrite = true
-		}
-		if name != stateName && name != stateName+".new" && name != "merged.tmp" && !partNamePattern.MatchString(name) {
-			return false, fmt.Errorf("unknown task cache entry %q", name)
+		if name != stateName && !stateWritePattern.MatchString(name) && name != "merged.tmp" && !partNamePattern.MatchString(name) {
+			return false, tagErr(errFile, "unknown task cache entry %q", name)
 		}
 		entryInfo, err := os.Lstat(filepath.Join(path, name))
 		if err != nil {
 			return false, err
 		}
-		if !entryInfo.Mode().IsRegular() {
-			return false, errors.New("task cache contains a link or directory")
+		if !entryInfo.Mode().IsRegular() || redirected(entryInfo) {
+			return false, tagErr(errFile, "task cache contains a link or directory")
 		}
 	}
 	resume, err := readResume(filepath.Join(path, stateName))
@@ -84,7 +82,7 @@ func validTaskCache(path string) (bool, error) {
 		return false, nil
 	}
 	for i := 0; i < resume.Threads; i++ {
-		part := filepath.Join(path, fmt.Sprintf("part_%02d", i))
+		part := filepath.Join(path, fmt.Sprintf("part_%02d.part", i))
 		info, err := os.Lstat(part)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -97,27 +95,24 @@ func validTaskCache(path string) (bool, error) {
 			return false, nil
 		}
 	}
-	return !staleWrite, nil
+	return true, nil
 }
 func runClean(root string, all, dry bool) (cleanResult, error) {
 	result := cleanResult{Paths: []string{}, DryRun: dry}
 	downloadRoot := filepath.Join(root, "download")
-	info, err := os.Lstat(downloadRoot)
+	err := checkExistingDir(downloadRoot)
 	if errors.Is(err, os.ErrNotExist) {
 		return result, nil
 	}
 	if err != nil {
 		return result, err
 	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return result, errors.New("download directory is unsafe")
-	}
 	err = withTryFileLock(filepath.Join(downloadRoot, ".download.lock"), func() error {
 		var candidates []string
 		temp := filepath.Join(downloadRoot, "temp")
 		if tempInfo, err := os.Lstat(temp); err == nil {
-			if !tempInfo.IsDir() || tempInfo.Mode()&os.ModeSymlink != 0 {
-				return errors.New("download temp is unsafe")
+			if !tempInfo.IsDir() || redirected(tempInfo) {
+				return tagErr(errFile, "download temp is unsafe")
 			}
 			entries, err := os.ReadDir(temp)
 			if err != nil {
@@ -142,7 +137,7 @@ func runClean(root string, all, dry bool) (cleanResult, error) {
 		statePath := filepath.Join(downloadRoot, "state.json")
 		if _, err := os.Lstat(statePath); err == nil {
 			if st, e := os.Lstat(statePath); e != nil || !st.Mode().IsRegular() {
-				return errors.New("unsafe state path")
+				return tagErr(errFile, "unsafe state path")
 			}
 			state, stateErr := readDownloadState(root)
 			if stateErr != nil && !errors.Is(stateErr, errCorruptState) {
@@ -153,6 +148,28 @@ func runClean(root string, all, dry bool) (cleanResult, error) {
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
+		}
+		// M8: only strictly named core-produced quarantine files directly in
+		// download/ are eligible, and only for clean --all.
+		if all {
+			entries, err := os.ReadDir(downloadRoot)
+			if err != nil {
+				return err
+			}
+			for _, entry := range entries {
+				if !stateCorruptPattern.MatchString(entry.Name()) && !stateWritePattern.MatchString(entry.Name()) {
+					continue
+				}
+				candidate := filepath.Join(downloadRoot, entry.Name())
+				info, err := os.Lstat(candidate)
+				if err != nil {
+					return err
+				}
+				if !info.Mode().IsRegular() || redirected(info) {
+					return tagErr(errFile, "unsafe corrupt state quarantine path")
+				}
+				candidates = append(candidates, candidate)
+			}
 		}
 		for _, path := range candidates {
 			size, err := cacheSize(path)
@@ -175,8 +192,8 @@ func runClean(root string, all, dry bool) (cleanResult, error) {
 				}
 				for _, item := range entries {
 					name := item.Name()
-					if name != "resume.json" && name != "merged.tmp" && name != "resume.json.new" && !partNamePattern.MatchString(name) {
-						return errors.New("unexpected cache entry")
+					if name != "resume.json" && name != "merged.tmp" && !stateWritePattern.MatchString(name) && !partNamePattern.MatchString(name) {
+						return tagErr(errFile, "unexpected cache entry")
 					}
 					if err = os.Remove(filepath.Join(path, name)); err != nil {
 						return err

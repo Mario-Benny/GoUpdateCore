@@ -19,9 +19,6 @@ state.json
 
 # Test fixtures are committed under the Go-standard testdata/ directory.
 /testdata/*
-!/testdata/python_manifest_fixture.json
-!/testdata/python_manifest_canonical.bin
-!/testdata/python_manifest_public.b64
 
 # Editor and OS files.
 .vscode/

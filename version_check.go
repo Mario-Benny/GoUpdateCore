@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -37,27 +35,43 @@ func readVersionFile(ctx context.Context, root string, params taskParams, core m
 		data, err = fetchContext(ctx, location, policy.Hosts, maxVersionFileBytes, core)
 	} else {
 		if strings.Contains(location, "://") {
-			return "", errors.New("unsupported version source URL")
+			return "", inputErr("unsupported version source URL")
 		}
 		path := location
 		if !filepath.IsAbs(path) {
 			clean := filepath.Clean(path)
 			if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || filepath.VolumeName(clean) != "" {
-				return "", errors.New("version file escapes data root")
+				return "", inputErr("version file escapes data root")
 			}
 			path = filepath.Join(root, clean)
 		}
+		// M6: only regular, non-symlink files are readable. Absolute paths are
+		// still allowed and remain outside the runtime root restriction.
+		info, statErr := os.Lstat(path)
+		if statErr != nil {
+			return "", tagErr(errFile, "version file unavailable: %v", statErr)
+		}
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return "", inputErr("unsafe version file type")
+		}
+		if info.Size() > maxVersionFileBytes {
+			return "", inputErr("version file too large")
+		}
 		file, openErr := os.Open(path)
 		if openErr != nil {
-			return "", openErr
+			return "", tagErr(errFile, "cannot open version file: %v", openErr)
 		}
 		defer file.Close()
+		opened, statErr := file.Stat()
+		if statErr != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+			return "", inputErr("unsafe version file type")
+		}
 		data, err = io.ReadAll(io.LimitReader(file, maxVersionFileBytes+1))
 		if err != nil {
-			return "", err
+			return "", tagErr(errFile, "cannot read version file: %v", err)
 		}
 		if len(data) > maxVersionFileBytes {
-			return "", errors.New("version file too large")
+			return "", inputErr("version file too large")
 		}
 	}
 	if err != nil {
@@ -65,14 +79,14 @@ func readVersionFile(ctx context.Context, root string, params taskParams, core m
 	}
 	data = bytes.TrimSpace(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}))
 	if len(data) == 0 {
-		return "", errors.New("empty version file")
+		return "", inputErr("empty version file")
 	}
 	if params.VersionSource == "txt" {
 		return string(data), nil
 	}
 	var document any
 	if err := json.Unmarshal(data, &document); err != nil {
-		return "", fmt.Errorf("version JSON: %w", err)
+		return "", inputErr("version JSON: %v", err)
 	}
 	key := params.VersionJSONKey
 	if key == "" {
@@ -82,37 +96,39 @@ func readVersionFile(ctx context.Context, root string, params taskParams, core m
 	for _, segment := range strings.Split(key, ".") {
 		object, ok := value.(map[string]any)
 		if !ok || segment == "" {
-			return "", errors.New("version JSON key not found")
+			return "", inputErr("version JSON key not found")
 		}
 		value, ok = object[segment]
 		if !ok {
-			return "", errors.New("version JSON key not found")
+			return "", inputErr("version JSON key not found")
 		}
 	}
 	version, ok := value.(string)
 	if !ok || strings.TrimSpace(version) == "" {
-		return "", errors.New("version JSON value must be a nonempty string")
+		return "", inputErr("version JSON value must be a nonempty string")
 	}
 	return strings.TrimSpace(version), nil
 }
 
 func runVersionCheck(ctx context.Context, root string, params taskParams, core map[string]any, policy corePolicy) (checkResult, error) {
-	defer flushLogs()
 	tr := tracing(ctx)
 	if tr.root == "" {
 		tr = trace{root: root, p: policy.Log}
 		ctx = context.WithValue(ctx, traceKey{}, tr)
 	}
-	tr.emit("INFO", "check_started", "", nil)
+	tr.emit("CHECK_STARTED", params.VersionSource)
 	result := checkResult{Status: "unknown", CurrentVersion: strings.TrimSpace(params.CurrentVersion)}
-	defer func() { tr.emit("INFO", "version_compared", "", map[string]any{"detail": result.Status}) }()
 	fail := func(err error) (checkResult, error) {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
+		if err == nil {
+			err = errInternal
+		}
 		result.Status = "check_failed"
 		result.Error = diagnostic(err)
 		result.Reason = result.Error["message"].(string)
+		tr.emit(eventForError(err, "CHECK_FAILED"), errorDetail(err))
 		return result, nil
 	}
 	var info *resourceInfo
@@ -132,8 +148,11 @@ func runVersionCheck(ctx context.Context, root string, params taskParams, core m
 			lookup.ManifestURL = ""
 		}
 		ref, isRelease, err := parseReleaseURL(lookup.URL)
-		if err != nil || !isRelease {
-			return fail(errors.New("version location must be a GitHub Release URL"))
+		if err != nil {
+			return fail(err)
+		}
+		if !isRelease {
+			return fail(inputErr("version location must be a GitHub Release URL"))
 		}
 		ref, release, err := fetchGitHubRelease(ctx, ref, lookup, core, policy)
 		if err != nil {
@@ -152,7 +171,7 @@ func runVersionCheck(ctx context.Context, root string, params taskParams, core m
 		}
 	case "manual":
 	default:
-		return fail(errors.New("unsupported version source"))
+		return fail(inputErr("unsupported version source"))
 	}
 	if info == nil && !resourceAttempted && (params.URL != "" || params.ManifestURL != "") {
 		resolved, err := resolveResource(ctx, params, core, policy)
@@ -171,21 +190,26 @@ func runVersionCheck(ctx context.Context, root string, params taskParams, core m
 	result.LatestVersion = strings.TrimSpace(latest)
 	if result.CurrentVersion == "" || result.LatestVersion == "" {
 		result.Reason = "current or latest version is missing"
+		tr.emit("VERSION_UNAVAILABLE", "current or latest version is missing")
 		return result, nil
 	}
 	order, err := compareVersions(result.LatestVersion, result.CurrentVersion)
 	if err != nil {
 		result.Reason = err.Error()
+		tr.emit("VERSION_NOT_COMPARABLE", err.Error())
 		return result, nil
 	}
 	switch {
 	case order > 0:
 		result.Status = "update_available"
 		result.UpdateAvailable = true
+		tr.emit("UPDATE_AVAILABLE", result.CurrentVersion+" -> "+result.LatestVersion)
 	case order < 0:
 		result.Status = "ahead"
+		tr.emit("NO_UPDATE", result.CurrentVersion+" -> "+result.LatestVersion)
 	default:
 		result.Status = "up_to_date"
+		tr.emit("NO_UPDATE", result.CurrentVersion+" -> "+result.LatestVersion)
 	}
 	return result, nil
 }

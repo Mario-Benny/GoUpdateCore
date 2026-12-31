@@ -1,0 +1,17 @@
+{
+  "version": "1.2.3",
+  "schema_version": 1,
+  "channel": "稳定<&>",
+  "release_notes": "line\n  \\u2028",
+  "installer": {
+    "name": "示例.exe",
+    "size": 5,
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "url": "https://example.org/sample"
+  },
+  "signature": {
+    "algorithm": "ed25519",
+    "key_id": "fixture",
+    "value": "kSrZIQZLkK4fQm8jNU98pnjXjSJUgxMDBWaGZxZ9cl5r97fCQ9Qd7GugZ9gaNSgRz5ZRXEN2d+kfO/Xv4aj5CA=="
+  }
+}

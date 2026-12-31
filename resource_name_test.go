@@ -7,7 +7,7 @@ import (
 
 func TestResourceFilenamePolicy(t *testing.T) {
 	for _, name := range []string{"ClassTool-v1.2.2-Setup.EXE", "update.tar.gz", "汉字.ZIP", "bundle.msixbundle", "file.txt", "anything.unknown", "RESOURCE.FOO", "README"} {
-		if validResourceName(name, corePolicy{}) != nil {
+		if validResourceName(name) != nil {
 			t.Error(name)
 		}
 	}
@@ -16,7 +16,7 @@ func TestResourceFilenamePolicy(t *testing.T) {
 		bad = append(bad, "CON.zip", "LPT1.EXE", "COM¹.zip", "bad.zip ", "bad.zip.", "CON.unknown", "file:stream")
 	}
 	for _, name := range bad {
-		if validResourceName(name, corePolicy{}) == nil {
+		if validResourceName(name) == nil {
 			t.Error(name)
 		}
 	}
