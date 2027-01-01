@@ -63,6 +63,14 @@ var (
 	errBusy          = errors.New("busy: another download or clean is active")
 	errSpace         = errors.New("insufficient disk space")
 	errInput         = errors.New("invalid input")
+	errProtocol      = errors.New("ipc protocol mismatch")
+	errConfig        = errors.New("configuration error")
+	errNotInit       = tagErr(errConfig, "configuration not initialized")
+	errCfgMissing    = tagErr(errConfig, "configuration file missing")
+	errCfgJSON       = tagErr(errConfig, "configuration JSON invalid")
+	errCfgInvalid    = tagErr(errConfig, "configuration value invalid")
+	errCfgSchema     = tagErr(errConfig, "configuration schema mismatch")
+	errCfgRead       = tagErr(errConfig, "configuration read failed")
 	errFile          = errors.New("file operation failed")
 	errVerification  = errors.New("verification failed")
 	errSignature     = tagErr(errVerification, "signature verification failed")
@@ -72,7 +80,17 @@ var (
 	errInternal      = errors.New("internal task error")
 	errCorruptState  = tagErr(errInput, "corrupt download state")
 	errCorruptResume = tagErr(errInput, "corrupt resume state")
+	errTooLarge      = errors.New("data file exceeds 1 MiB")
 )
+
+// configError wraps a validation error from configuration loading without
+// turning it into an IPC request parameter error.
+func configError(kind error, err error) error {
+	if err == nil {
+		return nil
+	}
+	return tagErr(kind, "%v", err)
+}
 
 // diagnostic maps typed errors to the stable IPC v4 error contract. It must
 // never inspect message wording: message text can be influenced externally.
@@ -94,6 +112,20 @@ func diagnostic(e error) map[string]any {
 		msg = "network request failed"
 	case errors.Is(e, errBusy):
 		code, cat, retry = "Busy", "busy", true
+	case errors.Is(e, errProtocol):
+		code, cat, retry = "ProtocolMismatch", "protocol", false
+	case errors.Is(e, errNotInit):
+		code, cat, retry = "ConfigNotInitialized", "config", false
+	case errors.Is(e, errCfgMissing):
+		code, cat, retry = "ConfigMissing", "config", false
+	case errors.Is(e, errCfgJSON):
+		code, cat, retry = "ConfigInvalidJSON", "config", false
+	case errors.Is(e, errCfgSchema):
+		code, cat, retry = "ConfigSchemaMismatch", "config", false
+	case errors.Is(e, errCfgInvalid):
+		code, cat, retry = "ConfigInvalid", "config", false
+	case errors.Is(e, errCfgRead):
+		code, cat, retry = "ConfigReadFailed", "config", false
 	case errors.Is(e, errSpace):
 		code, cat, retry = "DiskFull", "filesystem", false
 	case errors.Is(e, errSignature), errors.Is(e, errVerification):
@@ -130,16 +162,23 @@ var errorCategories = map[string]struct {
 	category  string
 	retryable bool
 }{
-	"ValueError":         {"config", false},
-	"Busy":               {"busy", true},
-	"Cancelled":          {"cancelled", false},
-	"NetworkError":       {"network", false},
-	"HTTPError":          {"http", false},
-	"RateLimited":        {"http", true},
-	"VerificationFailed": {"verification", false},
-	"DiskFull":           {"filesystem", false},
-	"FileError":          {"filesystem", false},
-	"Internal":           {"internal", false},
+	"ValueError":           {"config", false},
+	"ProtocolMismatch":     {"protocol", false},
+	"ConfigNotInitialized": {"config", false},
+	"ConfigMissing":        {"config", false},
+	"ConfigInvalidJSON":    {"config", false},
+	"ConfigInvalid":        {"config", false},
+	"ConfigSchemaMismatch": {"config", false},
+	"ConfigReadFailed":     {"config", false},
+	"Busy":                 {"busy", true},
+	"Cancelled":            {"cancelled", false},
+	"NetworkError":         {"network", false},
+	"HTTPError":            {"http", false},
+	"RateLimited":          {"http", true},
+	"VerificationFailed":   {"verification", false},
+	"DiskFull":             {"filesystem", false},
+	"FileError":            {"filesystem", false},
+	"Internal":             {"internal", false},
 }
 
 func diagnosticForCode(code, msg string) map[string]any {

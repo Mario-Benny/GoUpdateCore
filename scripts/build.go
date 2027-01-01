@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const prefix = "GoUpdateCore-v1.2.0-"
+const prefix = "GoUpdateCore-v1.2.1-"
 
 func check(err error) {
 	if err != nil {
@@ -51,12 +51,12 @@ func pack(win bool, binary, license, sysLicense []byte) []byte {
 	var buf bytes.Buffer
 	if win {
 		z := zip.NewWriter(&buf)
-		for i, name := range []string{"GoUpdateCore.exe", "LICENSE"} {
+		for i, name := range []string{"GoUpdateCore.exe", "LICENSE", "x-sys-LICENSE.txt"} {
 			h := &zip.FileHeader{Name: name, Method: zip.Deflate}
 			h.SetModTime(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC))
 			w, e := z.CreateHeader(h)
 			check(e)
-			_, e = w.Write([][]byte{binary, license}[i])
+			_, e = w.Write([][]byte{binary, license, sysLicense}[i])
 			check(e)
 		}
 		check(z.Close())
@@ -82,7 +82,7 @@ func main() {
 	if flag.NArg() != 0 || (*target == "all") != (*arch == "all") {
 		check(fmt.Errorf("specify both os and arch or neither"))
 	}
-	if !bytes.Contains(read("main.go"), []byte("const version = \"1.2.0\"")) {
+	if !bytes.Contains(read("main.go"), []byte("const version = \"1.2.1\"")) {
 		check(fmt.Errorf("version mismatch"))
 	}
 	license := read("LICENSE")
@@ -90,7 +90,7 @@ func main() {
 		check(fmt.Errorf("unexpected license"))
 	}
 	const marker = "\n~~~text\n"
-	_, textLicense, ok := strings.Cut(string(read("docs/DEPENDENCIES.md")), marker)
+	_, textLicense, ok := strings.Cut(strings.ReplaceAll(string(read("docs/DEPENDENCIES.md")), "\r\n", "\n"), marker)
 	sysLicense, _, closed := strings.Cut(textLicense, "\n~~~")
 	if !ok || !closed || sysLicense == "" {
 		check(fmt.Errorf("x/sys license notice missing"))

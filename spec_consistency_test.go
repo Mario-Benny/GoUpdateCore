@@ -94,7 +94,7 @@ func TestDiagnosticSpecsMatchSource(t *testing.T) {
 	for _, c := range es.Categories {
 		cats[c] = true
 	}
-	wantCats := []string{"network", "http", "verification", "filesystem", "config", "cancelled", "busy", "internal"}
+	wantCats := []string{"network", "http", "verification", "filesystem", "config", "protocol", "cancelled", "busy", "internal"}
 	if len(cats) != len(wantCats) {
 		t.Fatalf("category count %d vs %d", len(cats), len(wantCats))
 	}
@@ -122,7 +122,7 @@ func TestDiagnosticSpecsMatchSource(t *testing.T) {
 		t.Fatalf("unknown diagnostic codes in spec: %v", codes)
 	}
 	if len(es.LogOnlyCodes) != 0 {
-		t.Fatalf("v1.2.0 defines no log-only codes: %v", es.LogOnlyCodes)
+		t.Fatalf("no log-only codes are defined: %v", es.LogOnlyCodes)
 	}
 	if strings.Contains(string(errData), "schema_version other than 3") {
 		t.Fatal("error spec still references config schema 3")

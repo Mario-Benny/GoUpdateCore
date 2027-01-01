@@ -4,13 +4,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 )
+
+// streamSpaceBatch is the amount of free space reserved by one periodic disk
+// check while receiving an unknown-length stream.
+var streamSpaceBatch = int64(4 << 20)
 
 // streamUnknownSize is deliberately separate from the Range engine. An unknown
 // length cannot be resumed safely; each attempt truncates its previous part.
@@ -30,15 +33,24 @@ func streamUnknownSize(ctx context.Context, client *http.Client, a asset, root s
 		return publishedFile{}, tagErr(errFile, "unsafe stream temp directory")
 	}
 	part := filepath.Join(dir, "part_00.part")
-	if info, err := os.Lstat(part); err == nil && (!info.Mode().IsRegular() || !singleLink(part)) {
-		return publishedFile{}, tagErr(errFile, "unsafe stream part")
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return publishedFile{}, tagErr(errFile, "cannot inspect stream part: %v", err)
-	}
-	file, err := os.OpenFile(part, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	file, err := openRegularNoFollow(part, true, true)
 	if err != nil {
 		return publishedFile{}, tagErr(errFile, "cannot create stream part: %v", err)
 	}
+	// Verify space before the transfer starts and then in bounded batches so
+	// unknown-length streams do not query free space for every read chunk.
+	batch := streamSpaceBatch
+	if maxSize < batch {
+		batch = maxSize
+	}
+	if batch < 1 {
+		batch = 1
+	}
+	if err := checkSpace(dir, batch); err != nil {
+		file.Close()
+		return publishedFile{}, err
+	}
+	reserve := batch
 	response, err := retryRequest(ctx, client, a, -1, 0, tracing(ctx).retries)
 	if err != nil {
 		file.Close()
@@ -67,16 +79,27 @@ func streamUnknownSize(ctx context.Context, client *http.Client, a asset, root s
 				file.Close()
 				return publishedFile{}, inputErr("stream exceeds max_file_size_mb")
 			}
-			// The stream itself is the staged file. A rename needs no copy.
-			if err := space(dir, int64(n)); err != nil {
-				file.Close()
-				return publishedFile{}, err
+			if reserve < int64(n) {
+				want := batch
+				if int64(n) > want {
+					want = int64(n)
+				}
+				if err := checkSpace(dir, want); err != nil {
+					file.Close()
+					return publishedFile{}, err
+				}
+				reserve = want
 			}
+			reserve -= int64(n)
+			// The stream itself is the staged file. A rename needs no copy.
 			count, writeErr := file.Write(buffer[:n])
 			written += int64(count)
 			if writeErr != nil || count != n {
 				file.Close()
 				if writeErr != nil {
+					if isNoSpaceError(writeErr) {
+						return publishedFile{}, tagErr(errSpace, "stream write failed: %v", writeErr)
+					}
 					return publishedFile{}, tagErr(errFile, "stream write failed: %v", writeErr)
 				}
 				return publishedFile{}, tagErr(errFile, "stream short write: %v", io.ErrShortWrite)

@@ -7,12 +7,28 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 )
 
-const version = "1.2.0"
+const version = "1.2.1"
+const engineName = "GoUpdateCore"
+
+// versionInfo reports identity from the live program constants and runtime
+// instead of duplicating version values in callers or documents.
+func versionInfo() map[string]any {
+	return map[string]any{
+		"engine_name":      engineName,
+		"engine_version":   version,
+		"protocol_version": protocolVersion,
+		"config_schema":    configSchema,
+		"log_schema":       logSchema,
+		"platform":         runtime.GOOS,
+		"arch":             runtime.GOARCH,
+	}
+}
 
 func main() {
 	pid := flag.Int("host-pid", 0, "optional trusted host PID")
@@ -31,6 +47,7 @@ func main() {
 	jsonKeyFlag := flag.String("version-json-key", "", "nested JSON version field")
 	allFlag := flag.Bool("all", false, "clean all eligible cache")
 	dryFlag := flag.Bool("dry-run", false, "list cache without deleting")
+	jsonFlag := flag.Bool("json", false, "structured output for version")
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage()) }
 	if err := flag.CommandLine.Parse(reorderFlags(os.Args[1:])); err != nil {
 		os.Exit(2)
@@ -41,7 +58,11 @@ func main() {
 		return
 	}
 	if len(args) > 0 && args[0] == "version" {
-		fmt.Println(version)
+		if *jsonFlag {
+			writeJSON(versionInfo())
+		} else {
+			fmt.Println(version)
+		}
 		return
 	}
 	root, err := resolveDataRoot()
@@ -149,7 +170,7 @@ func main() {
 		}
 		tr := trace{root: root, p: p.Log}
 		tr.emit("CORE_STARTED", "command=clean")
-		result, err := runClean(root, *allFlag, *dryFlag)
+		result, err := runCleanWithPolicy(root, *allFlag, *dryFlag, p.ClearTemp)
 		if err != nil {
 			failCLI(root, err, eventForError(err, "CLEANUP_FAILED"))
 		}
@@ -201,7 +222,7 @@ func reorderFlags(args []string) []string {
 		"--asset-pattern": true, "--threads": true, "--current-version": true, "--target-version": true,
 		"--expected-sha256": true, "--manifest-url": true, "--latest-version": true,
 		"--version-source": true, "--version-location": true, "--version-json-key": true}
-	boolean := map[string]bool{"--stdio": true, "--all": true, "--dry-run": true}
+	boolean := map[string]bool{"--stdio": true, "--all": true, "--dry-run": true, "--json": true}
 	var flags, rest []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]

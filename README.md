@@ -2,10 +2,10 @@
 
 <p align="center"><img src="assets/readme/logo.png" alt="GoUpdateCore logo" width="620"></p>
 
-<p align="center"><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.es.md">Español</a></p>
+<p align="center"><a href="README.md">English</a> | <a href="docs/README.zh-CN.md">简体中文</a> | <a href="docs/README.es.md">Español</a></p>
 
 <p align="center">
-<img src="https://img.shields.io/badge/Version-v1.2.0-248cc4?style=flat-square" alt="Version 1.2.0">
+<img src="https://img.shields.io/badge/Version-v1.2.1-248cc4?style=flat-square" alt="Version 1.2.1">
 <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux%20%7C%20macOS--x64%20%26%20ARM64-227db5?style=flat-square" alt="Windows, Linux and macOS on x64 and ARM64">
 <img src="https://img.shields.io/badge/Go-1.27-20a9b8?style=flat-square" alt="Go 1.27">
 <img src="https://img.shields.io/badge/License-Zlib-49a96c?style=flat-square" alt="Zlib License">
@@ -18,22 +18,22 @@
 
 ## 1. Introduction
 
-GoUpdateCore v1.2.0 is a single-executable update and download core for six platforms: Windows, Linux and macOS on x64 and ARM64. It checks versions, performs configured automatic update checks and downloads, and fetches general resources. It supports concurrent HTTP Range connections, ETag-based resume, full-file SHA-256 verification, and optional Ed25519 verification of signed manifests. Hosts use CLI commands or JSON Lines IPC v4 and receive the verified file path and result. The host controls what happens next: the core does not install, elevate privileges, or execute downloaded files.
+GoUpdateCore v1.2.1 is a single-executable update and download core for six platforms: Windows, Linux and macOS on x64 and ARM64. It checks versions, performs configured automatic update checks and downloads, and fetches general resources. It supports concurrent HTTP Range connections, ETag-based resume, full-file SHA-256 verification, and optional Ed25519 verification of signed manifests. Hosts use CLI commands or JSON Lines IPC v4 and receive the verified file path and result. The host controls what happens next: the core does not install, elevate privileges, or execute downloaded files.
 
-The runtime root is always the directory that contains the core executable. Everything the core writes stays beside it: configuration in `data/`, staged and delivered files in `download/`, diagnostics in `logs/`. There is no `--data-root` option and no user-profile fallback. Configuration schema 5 keeps resource defaults, version settings and manifest trust keys in `data/userdata.json`, and update policy, limits, security, network, host, logging and cleanup rules in `data/coredata.json`; earlier schemas require a fresh initialization.
+The runtime root is always the directory that contains the core executable. Everything the core writes stays beside it: configuration in `data/`, staged and delivered files in `download/`, diagnostics in `logs/`. There is no `--data-root` option and no user-profile fallback. Configuration schema 5 keeps resource defaults, version settings and manifest trust keys in `data/userdata.json`, and update policy, limits, security, network, host, logging and cleanup rules in `data/coredata.json`; earlier schemas require a fresh initialization. Internal state files (`state.json` and `resume.json`) are limited to 1 MiB; oversized or corrupt state is quarantined and rebuilt, while invalid resume caches are discarded and downloads restart. Configuration files are never auto-recovered.
 
-Version 1.2.0 publishes every verified file with an atomic no-overwrite move inside `download/`: `MoveFileExW` flags=0 on Windows, `renameat2(RENAME_NOREPLACE)` on Linux and `renamex_np(RENAME_EXCL)` on macOS. There is no hard-link publication, no copy fallback and no destination override. Download results include per-check verification outcomes and any post-delivery cleanup warnings. All builds are pure Go with `CGO_ENABLED=0`; the only module outside the standard library is the pinned `golang.org/x/sys v0.46.0`, used for the Unix no-overwrite rename.
+Version 1.2.1 publishes every verified file with an atomic no-overwrite move inside `download/`: `MoveFileExW` flags=0 on Windows, `renameat2(RENAME_NOREPLACE)` on Linux and `renamex_np(RENAME_EXCL)` on macOS. There is no hard-link publication, no copy fallback and no destination override. Download results include per-check verification outcomes and any post-delivery cleanup warnings. All builds are pure Go with `CGO_ENABLED=0`; the only module outside the standard library is the pinned `golang.org/x/sys v0.46.0` (BSD-3-Clause), used for the Unix no-overwrite rename and Windows reparse-point-safe file handling.
 
 <p align="center"><img src="assets/readme/update-flow.svg" alt="Check, download, verify, and return the file path to the host" width="100%"></p>
 
 ## 2. Download & Integration
 
-Download the platform packages from the GitHub Releases page. Each archive contains one standalone executable and the Zlib license; Unix archives also include the `x/sys` license notice. SHA-256 checksums are provided per archive and as a combined `SHA256SUMS.txt`:
+Download the platform packages from the GitHub Releases page. Each archive contains one standalone executable, the Zlib license and the `x/sys` license notice. SHA-256 checksums are provided per archive and as a combined `SHA256SUMS.txt`:
 
 ~~~text
-GoUpdateCore-v1.2.0-windows-amd64.zip   GoUpdateCore-v1.2.0-windows-arm64.zip
-GoUpdateCore-v1.2.0-linux-amd64.tar.gz  GoUpdateCore-v1.2.0-linux-arm64.tar.gz
-GoUpdateCore-v1.2.0-darwin-amd64.tar.gz GoUpdateCore-v1.2.0-darwin-arm64.tar.gz
+GoUpdateCore-v1.2.1-windows-amd64.zip   GoUpdateCore-v1.2.1-windows-arm64.zip
+GoUpdateCore-v1.2.1-linux-amd64.tar.gz  GoUpdateCore-v1.2.1-linux-arm64.tar.gz
+GoUpdateCore-v1.2.1-darwin-amd64.tar.gz GoUpdateCore-v1.2.1-darwin-arm64.tar.gz
 ~~~
 
 To build from source with the Go toolchain specified in go.mod:
@@ -99,7 +99,7 @@ Pass a resource URL directly; example.com is a placeholder, not a project downlo
 .\GoUpdateCore.exe download --url "https://example.com/file.zip" --threads 12
 ~~~
 
-The threads flag requests HTTP connections for one file, not OS threads or simultaneous tasks. The default is 4; the configured maximum defaults to 32 and can be raised to 64. Valid values are integers from 1 through that maximum. More connections do not guarantee faster downloads. Range segments support resume based on resource identity and ETag. A server without Range support falls back to one connection, as does an unknown-length stream; small files may use fewer connections. Downloaded file extensions are unrestricted; only path safety is enforced. Parts and the merged file stay in `download/temp/` until the complete file passes verification, then the platform moves it atomically into `download/`; an existing filename is reported as a `FileError`. The file is checked with SHA-256 against a trusted expected digest, or with `auto_sha256` against a detected `.sha256` sidecar; a hash check with no expected digest is reported as `skipped` rather than passed. Free disk space is checked before the transfer starts. Each runtime root allows one active download task. On completion, the host receives the absolute file path, per-check verification outcomes and any optional cleanup warnings.
+The threads flag requests HTTP connections for one file, not OS threads or simultaneous tasks. The default is 4; the configured maximum defaults to 32 and can be raised to 64. Valid values are integers from 1 through that maximum. More connections do not guarantee faster downloads. Range segments support resume based on resource identity and a valid strong ETag. A server without Range support falls back to one connection, as does an unknown-length stream; small files may use fewer connections. Downloaded file extensions are unrestricted; only path safety is enforced, and Windows reserved device names are rejected. Parts and the merged file stay in `download/temp/` until the complete file passes verification, then the platform moves it atomically into `download/`; an existing filename is reported as a `FileError`. The file is checked with SHA-256 against a trusted expected digest, or with `auto_sha256` against a detected `.sha256` sidecar; a hash check with no expected digest is reported as `skipped` rather than passed. Free disk space is checked before the transfer starts. Response headers are bounded (64 KiB total); ETag and Content-Range values are validated and never echoed into state or errors. Each runtime root allows one active download task. On completion, the host receives the absolute file path, per-check verification outcomes and any optional cleanup warnings.
 
 ## 5. Further Documentation
 

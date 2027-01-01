@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "core_version": "1.2.0",
+  "core_version": "1.2.1",
   "protocol_version": 4,
   "ipc_error_fields": {
     "code": "string, stable diagnostic code",
@@ -15,6 +15,7 @@
     "verification",
     "filesystem",
     "config",
+    "protocol",
     "cancelled",
     "busy",
     "internal"
@@ -28,6 +29,127 @@
   },
   "codes": [
     {
+      "code": "ProtocolMismatch",
+      "category": "protocol",
+      "modules": [
+        "ipc"
+      ],
+      "meaning": "IPC frame protocol_version does not match the supported protocol version.",
+      "default_retryable": false,
+      "conditions": [
+        "protocol_version missing or other than 4"
+      ],
+      "recommended_action": "Use the reported supported_protocol_version and resubmit the request; automatic downgrade is not supported.",
+      "exit_codes": []
+    },
+    {
+      "code": "ConfigNotInitialized",
+      "category": "config",
+      "modules": [
+        "config",
+        "startup"
+      ],
+      "meaning": "The runtime data directory has not been initialized.",
+      "default_retryable": false,
+      "conditions": [
+        "data directory is missing"
+      ],
+      "recommended_action": "Run init beside the executable before validating or running tasks.",
+      "exit_codes": [
+        2
+      ]
+    },
+    {
+      "code": "ConfigMissing",
+      "category": "config",
+      "modules": [
+        "config",
+        "startup"
+      ],
+      "meaning": "The data directory exists but userdata.json or coredata.json is missing.",
+      "default_retryable": false,
+      "conditions": [
+        "data/userdata.json or data/coredata.json does not exist"
+      ],
+      "recommended_action": "Run init to create missing configuration files without overwriting existing ones.",
+      "exit_codes": [
+        2
+      ]
+    },
+    {
+      "code": "ConfigInvalidJSON",
+      "category": "config",
+      "modules": [
+        "config",
+        "startup"
+      ],
+      "meaning": "A configuration file is not a valid JSON object.",
+      "default_retryable": false,
+      "conditions": [
+        "JSON syntax error",
+        "JSON value is not an object"
+      ],
+      "recommended_action": "Fix the JSON syntax in the reported configuration file and validate again.",
+      "exit_codes": [
+        2
+      ]
+    },
+    {
+      "code": "ConfigInvalid",
+      "category": "config",
+      "modules": [
+        "config",
+        "startup"
+      ],
+      "meaning": "Configuration keys, types, ranges, URLs or cross-field constraints are invalid.",
+      "default_retryable": false,
+      "conditions": [
+        "Unknown field or invalid type",
+        "Out-of-range value",
+        "Invalid allowed host, URL, version source or proxy setting"
+      ],
+      "recommended_action": "Correct the reported configuration value and revalidate; do not retry unchanged configuration.",
+      "exit_codes": [
+        2
+      ]
+    },
+    {
+      "code": "ConfigSchemaMismatch",
+      "category": "config",
+      "modules": [
+        "config",
+        "startup"
+      ],
+      "meaning": "A configuration file uses a schema_version other than 5.",
+      "default_retryable": false,
+      "conditions": [
+        "schema_version missing or not equal to 5"
+      ],
+      "recommended_action": "Initialize a fresh runtime directory and migrate reviewed values manually; no importer is provided.",
+      "exit_codes": [
+        2
+      ]
+    },
+    {
+      "code": "ConfigReadFailed",
+      "category": "config",
+      "modules": [
+        "config",
+        "startup"
+      ],
+      "meaning": "A configuration file or the data directory could not be read safely.",
+      "default_retryable": false,
+      "conditions": [
+        "Permission or I/O error",
+        "Unsafe or oversized configuration file",
+        "Data directory is not a safe directory"
+      ],
+      "recommended_action": "Inspect permissions, file type and size limits on the runtime directory and retry.",
+      "exit_codes": [
+        2
+      ]
+    },
+    {
       "code": "ValueError",
       "category": "config",
       "modules": [
@@ -35,15 +157,14 @@
         "ipc",
         "version"
       ],
-      "meaning": "Invalid frame, parameter type, task ID, URL, configuration or input constraint.",
+      "meaning": "Invalid IPC frame, request field, task ID or task parameter, or an invalid explicit task input.",
       "default_retryable": false,
       "conditions": [
         "Malformed IPC JSON or UTF-8",
-        "protocol_version other than 4",
-        "request_id empty or longer than 128 bytes",
-        "schema_version other than 5",
-        "Unknown or out-of-range configuration fields",
-        "Invalid task_id or command parameters"
+        "Malformed request fields or invalid request_id",
+        "Invalid task_id or command parameters",
+        "Unknown command",
+        "Invalid explicit task URL or input constraint"
       ],
       "recommended_action": "Fix the request or configuration and resubmit; do not retry unchanged input.",
       "exit_codes": [

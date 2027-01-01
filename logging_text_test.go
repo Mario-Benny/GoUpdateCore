@@ -57,8 +57,8 @@ func TestTextLogNamingAndCollision(t *testing.T) {
 func TestTextLogRedactionAndInjection(t *testing.T) {
 	long := strings.Repeat("文", 1100)
 	got := logDetail("token=abcdef " + long)
-	if got != "[redacted]" {
-		t.Fatalf("credential not redacted: %q", got)
+	if strings.Contains(got, "abcdef") || !strings.HasPrefix(got, "token=[redacted] ") || !strings.HasSuffix(got, "...") || len([]rune(got)) != 1027 {
+		t.Fatalf("credential redaction or truncation mismatch: len=%d prefix=%q", len([]rune(got)), got[:min(32, len(got))])
 	}
 	got = logDetail(long)
 	if !strings.HasSuffix(got, "...") || len([]rune(got)) != 1027 {
@@ -75,6 +75,59 @@ func TestTextLogRedactionAndInjection(t *testing.T) {
 	want := `a\u007cb\nc\rd\te\u2028f\u0000g`
 	if parts[4] != want {
 		t.Fatalf("escaping mismatch: %q vs %q", parts[4], want)
+	}
+}
+
+func TestTextLogStructuredRedactionKeepsDiagnostics(t *testing.T) {
+	got := logDetail("download url=https://example.com/file.zip?token=secret123 stage=download_retrying attempt=2 status=503 code=NetworkError")
+	for _, want := range []string{"https://example.com/[redacted]", "stage=download_retrying", "attempt=2", "status=503", "code=NetworkError"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("diagnostic %q lost in %q", want, got)
+		}
+	}
+	for _, leaked := range []string{"secret123", "file.zip", "?token="} {
+		if strings.Contains(got, leaked) {
+			t.Fatalf("sensitive text %q leaked in %q", leaked, got)
+		}
+	}
+	got = logDetail("http://user:pass@example.org:8080/private/path?sig=xyz stage=verify")
+	if !strings.Contains(got, "http://example.org:8080/[redacted]") || !strings.Contains(got, "stage=verify") {
+		t.Fatalf("url redaction lost safe host or stage: %q", got)
+	}
+	for _, leaked := range []string{"user", "pass", "private", "sig=xyz"} {
+		if strings.Contains(got, leaked) {
+			t.Fatalf("url secret %q leaked in %q", leaked, got)
+		}
+	}
+	got = logDetail("proxy_url=socks5://us:secret@127.0.0.1:7897 retry=3")
+	if !strings.Contains(got, "socks5://127.0.0.1:7897") || !strings.Contains(got, "retry=3") {
+		t.Fatalf("proxy endpoint redaction: %q", got)
+	}
+	if strings.Contains(got, "us:secret") {
+		t.Fatalf("proxy credentials leaked: %q", got)
+	}
+	for _, input := range []string{
+		"authorization: Bearer eyJhbGciOi.payload.sig attempt=2",
+		"Authorization: Basic dXNlcjpwYXNz",
+		"cookie=session=abc; token=def",
+		"Cookie: sid=topsecret; theme=dark",
+		"password=hunter2 username=alice attempt=3",
+		"api_key=keyvalue client_secret=shh",
+		"x-amz-signature=deadbeef x-amz-credential=AKIA/2026",
+		"token=bare-token password: quoted-pass",
+	} {
+		redacted := logDetail(input)
+		for _, leaked := range []string{"eyJhbGci", "payload", "dXNlcjpwYXNz", "abc", "def", "topsecret", "hunter2", "alice", "keyvalue", "shh", "deadbeef", "AKIA", "bare-token", "quoted-pass"} {
+			if strings.Contains(redacted, leaked) {
+				t.Fatalf("secret %q leaked from %q -> %q", leaked, input, redacted)
+			}
+		}
+		if !strings.Contains(redacted, "[redacted]") {
+			t.Fatalf("redaction marker missing: %q -> %q", input, redacted)
+		}
+	}
+	if got := logDetail("signed=https://bucket.example.com/object?X-Amz-Signature=deadbeef&X-Amz-Credential=abc"); strings.Contains(got, "deadbeef") || !strings.Contains(got, "https://bucket.example.com/[redacted]") {
+		t.Fatalf("signed URL redaction: %q", got)
 	}
 }
 

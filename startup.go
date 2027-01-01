@@ -71,7 +71,7 @@ func resolveDataRoot() (string, error) {
 }
 
 func usage() string {
-	return "GoUpdateCore v" + version + " — update and resource download core\nCommands: version, init, validate, check, download, clean, serve --stdio\nRuntime data is stored beside the executable (data/, download/, logs/).\n"
+	return "GoUpdateCore v" + version + " — update and resource download core\nCommands: version [--json], init, validate, check, download, clean, serve --stdio\nRuntime data is stored beside the executable (data/, download/, logs/).\n"
 }
 
 func initConfig(root string) ([]string, error) {

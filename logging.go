@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const logSchema = 1
@@ -112,15 +113,223 @@ var (
 	logRootPolicy = map[string]logPolicy{}
 )
 
-// sensitivePattern is intentionally shared with the documented redaction rule.
-// Any detail that looks credential-shaped is replaced as a whole.
-var sensitivePattern = regexp.MustCompile(`(?i)https?://|socks5://|authorization|bearer |token|password|passwd|secret|api[_-]?key|://|[?&][^=\s]+=`)
+// Structured redaction keeps protocol, safe host names and diagnostic fields
+// while removing credentials, URL userinfo, paths and query strings. Sensitive
+// values are handled before any text escaping so pipes, quotes and spaces
+// inside a credential cannot truncate its redaction.
+var (
+	urlPattern          = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.\-]*://[^\s]*`)
+	sensitivePattern    = regexp.MustCompile(`(?i)\b(proxy[-_]?authorization|proxy[-_]?auth|set-cookie|cookie|authorization|access[-_]?token|refresh[-_]?token|id[-_]?token|token|api[-_]?key|apikey|client[-_]?secret|secret|password|passwd|pwd|passphrase|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|credential|signature|sig|user(?:name)?)\b(\s*(?::|=|\bis\b)\s*)`)
+	standaloneBearer    = regexp.MustCompile(`(?i)\b(bearer)\b(\s+)`)
+	authSchemePrefix    = regexp.MustCompile(`(?i)^(bearer|basic|digest|token)\s+`)
+	safeLogFieldKeyList = []string{
+		"action", "actual", "actual_connections", "attempt", "bytes", "category", "code",
+		"command", "connections", "downloaded_bytes", "dry_run", "downgrade_reason", "duration",
+		"error", "expected_hash_matched", "expected_hash_present", "expected_sha256", "field",
+		"filename", "host", "http_status", "id", "message", "method", "name", "orphaned",
+		"path", "paths", "pid", "quarantined", "reason", "remote", "requested",
+		"requested_threads", "resume_reset_reason", "retry", "retryable", "reused_bytes", "sha256",
+		"signature", "size", "source", "stage", "status", "task_id", "target", "timeout",
+		"total_bytes", "url", "version",
+	}
+	safeLogFieldKeys = func() map[string]bool {
+		set := make(map[string]bool, len(safeLogFieldKeyList))
+		for _, key := range safeLogFieldKeyList {
+			set[key] = true
+		}
+		return set
+	}()
+)
+
+func isLogSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n'
+}
+
+func redactURLMatch(raw string) string {
+	scheme, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return "[redacted]"
+	}
+	cut := len(rest)
+	for i, r := range rest {
+		if r == '/' || r == '?' || r == '#' {
+			cut = i
+			break
+		}
+	}
+	authority, tail := rest[:cut], rest[cut:]
+	if at := strings.LastIndex(authority, "@"); at >= 0 {
+		authority = authority[at+1:]
+	}
+	hostport := strings.TrimRight(authority, ".,;!?)]}>\"'")
+	if hostport == "" || !safeLogHostPort(hostport) {
+		return scheme + "://[redacted]"
+	}
+	if tail != "" || hostport != authority {
+		return scheme + "://" + hostport + "/[redacted]"
+	}
+	return scheme + "://" + hostport
+}
+
+func safeLogHostPort(hostport string) bool {
+	if len(hostport) > 255 {
+		return false
+	}
+	for _, r := range hostport {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.' || r == '-' || r == '_' || r == ':' || r == '[' || r == ']':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func quotedSecretEnd(s string, start int) int {
+	quote := s[start]
+	for i := start + 1; i < len(s); i++ {
+		if s[i] == '\\' {
+			i++
+			continue
+		}
+		if s[i] == quote {
+			return i + 1
+		}
+	}
+	return len(s)
+}
+
+// safeLogFieldBoundary reports whether position i starts whitespace followed
+// by a recognized diagnostic field, which ends an unquoted credential value.
+func safeLogFieldBoundary(s string, i int) bool {
+	j := i
+	for j < len(s) && isLogSpace(s[j]) {
+		j++
+	}
+	keyStart := j
+	for j < len(s) {
+		c := s[j]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' {
+			j++
+			continue
+		}
+		break
+	}
+	if j == keyStart || !safeLogFieldKeys[strings.ToLower(s[keyStart:j])] {
+		return false
+	}
+	for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+		j++
+	}
+	if j < len(s) && (s[j] == '=' || s[j] == ':') {
+		return true
+	}
+	if j+2 < len(s) && strings.EqualFold(s[j:j+2], "is") && isLogSpace(s[j+2]) {
+		return true
+	}
+	return false
+}
+
+func scanUnquotedSecret(s string, start int) int {
+	firstSpace := -1
+	for i := start; i < len(s); i++ {
+		if isLogSpace(s[i]) {
+			if firstSpace < 0 {
+				firstSpace = i
+			}
+			if safeLogFieldBoundary(s, i) {
+				return i
+			}
+		}
+	}
+	if firstSpace < 0 {
+		return len(s)
+	}
+	// Preserve a long unbroken non-ASCII trailing message after a plain
+	// credential token (legacy log details such as "token=... <message>"),
+	// while continuing to redact credentials that contain spaces.
+	after := strings.TrimLeft(s[firstSpace:], " \t\r\n")
+	if after != "" && !strings.ContainsAny(after, " \t\r\n") && utf8.RuneCountInString(after) > 128 && hasNonASCII(after) {
+		return firstSpace
+	}
+	return len(s)
+}
+
+func secretValueEnd(s string, start int) int {
+	if start >= len(s) {
+		return len(s)
+	}
+	if s[start] == '"' || s[start] == '\'' {
+		end := quotedSecretEnd(s, start)
+		if end >= len(s) || isLogSpace(s[end]) {
+			return end
+		}
+		return scanUnquotedSecret(s, end)
+	}
+	return scanUnquotedSecret(s, start)
+}
+
+func hasNonASCII(s string) bool {
+	for _, r := range s {
+		if r > 127 {
+			return true
+		}
+	}
+	return false
+}
+
+// redactSensitive replaces sensitive field values with [redacted] after
+// parsing them as fields, before escapeLogText turns the result into one safe
+// log field. Quotes, pipes, semicolons and spaces inside values are consumed.
+func redactSensitive(s string) string {
+	var b strings.Builder
+	pos := 0
+	for pos < len(s) {
+		loc := sensitivePattern.FindStringSubmatchIndex(s[pos:])
+		bearerLoc := standaloneBearer.FindStringSubmatchIndex(s[pos:])
+		if loc == nil && bearerLoc == nil {
+			b.WriteString(s[pos:])
+			break
+		}
+		if loc != nil && (bearerLoc == nil || loc[0] <= bearerLoc[0]) {
+			start := pos + loc[0]
+			key := s[pos+loc[2] : pos+loc[3]]
+			sep := s[pos+loc[4] : pos+loc[5]]
+			valueStart := pos + loc[1]
+			b.WriteString(s[pos:start])
+			b.WriteString(key)
+			b.WriteString(sep)
+			if m := authSchemePrefix.FindStringSubmatchIndex(s[valueStart:]); m != nil && m[0] == 0 {
+				b.WriteString(s[valueStart+m[2] : valueStart+m[3]])
+				b.WriteByte(' ')
+				valueStart += m[1]
+			}
+			b.WriteString("[redacted]")
+			pos = secretValueEnd(s, valueStart)
+			if pos < valueStart {
+				pos = valueStart
+			}
+			continue
+		}
+		start := pos + bearerLoc[0]
+		b.WriteString(s[pos:start])
+		b.WriteString(s[pos+bearerLoc[2] : pos+bearerLoc[3]])
+		b.WriteByte(' ')
+		valueStart := pos + bearerLoc[1]
+		b.WriteString("[redacted]")
+		pos = secretValueEnd(s, valueStart)
+		if pos < valueStart {
+			pos = valueStart
+		}
+	}
+	return b.String()
+}
 
 func redactText(s string, maxRunes int) string {
 	s = strings.ToValidUTF8(s, "\uFFFD")
-	if sensitivePattern.MatchString(s) {
-		return "[redacted]"
-	}
+	s = urlPattern.ReplaceAllStringFunc(s, redactURLMatch)
+	s = redactSensitive(s)
 	r := []rune(s)
 	if len(r) > maxRunes {
 		return string(r[:maxRunes]) + "..."

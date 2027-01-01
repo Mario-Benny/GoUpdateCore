@@ -248,6 +248,7 @@ func makeClient(core map[string]any, hosts []any, large bool, stall time.Duratio
 		stall = time.Duration(policy.Stall) * time.Second
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxResponseHeaderBytes = maxResponseHeaderBytes
 	transport.Proxy = proxy
 	dialer := &net.Dialer{Timeout: time.Duration(policy.Connect) * time.Second, KeepAlive: 30 * time.Second}
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -281,10 +282,6 @@ func makeClient(core map[string]any, hosts []any, large bool, stall time.Duratio
 		}
 		return safeURLPolicy(r.URL.String(), hosts, policy.HTTPS, policy.AllowPrivate)
 	}}, nil
-}
-
-func blockedIP(ip net.IP) bool {
-	return ip == nil || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
 }
 
 type policyTransport struct {

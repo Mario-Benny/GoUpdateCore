@@ -12,10 +12,128 @@ import (
 	"syscall"
 	"unicode/utf16"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 func platformName(n string) bool {
-	return !strings.ContainsAny(n, ":*?\"<>|") && strings.TrimRight(n, " .") == n && len(utf16.Encode([]rune(n))) <= 255 && filepath.IsLocal(n)
+	return !strings.ContainsAny(n, ":*?\"<>|") && strings.TrimRight(n, " .") == n && len(utf16.Encode([]rune(n))) <= 255 && filepath.IsLocal(n) && !windowsReservedName(n)
+}
+
+// windowsReservedName rejects Windows device names, including names with an
+// extension, trailing dots/spaces before the extension, case variants and the
+// superscript digit forms recognized by Windows.
+func windowsReservedName(n string) bool {
+	base := n
+	if i := strings.IndexByte(base, '.'); i >= 0 {
+		base = base[:i]
+	}
+	base = strings.TrimRight(base, " .")
+	upper := strings.ToUpper(base)
+	switch upper {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+		return true
+	}
+	for _, prefix := range []string{"COM", "LPT"} {
+		if strings.HasPrefix(upper, prefix) {
+			rest := strings.TrimPrefix(upper, prefix)
+			switch rest {
+			case "1", "2", "3", "4", "5", "6", "7", "8", "9", "\u00b9", "\u00b2", "\u00b3":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isNoSpaceError(err error) bool {
+	return errors.Is(err, syscall.Errno(112)) || errors.Is(err, syscall.Errno(39))
+}
+
+// openRegularNoFollow opens an existing or newly created regular file with
+// FILE_FLAG_OPEN_REPARSE_POINT and validates the opened handle. Directory,
+// reparse point and multi-link targets are rejected through the handle, so a
+// path swap between inspection and open cannot redirect part operations.
+// Existing resume parts are opened without O_EXCL so partial data is preserved.
+func openRegularNoFollow(path string, create, truncate bool) (*os.File, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	disposition := uint32(windows.OPEN_EXISTING)
+	if create {
+		disposition = windows.OPEN_ALWAYS
+	}
+	h, err := windows.CreateFile(p,
+		windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, disposition, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		_ = windows.CloseHandle(h)
+		return nil, err
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 ||
+		info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 || info.NumberOfLinks != 1 {
+		_ = windows.CloseHandle(h)
+		return nil, tagErr(errFile, "unsafe cache part file")
+	}
+	if ft, err := windows.GetFileType(h); err != nil || ft != windows.FILE_TYPE_DISK {
+		_ = windows.CloseHandle(h)
+		return nil, tagErr(errFile, "unsafe cache part file type")
+	}
+	f := os.NewFile(uintptr(h), path)
+	if f == nil {
+		_ = windows.CloseHandle(h)
+		return nil, tagErr(errFile, "cannot create part file handle")
+	}
+	if truncate {
+		if err := f.Truncate(0); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+	}
+	return f, nil
+}
+
+// openReadOnlyNoFollow opens a data file for reading with handle-level type
+// validation and refuses reparse points and directories. The file is never
+// opened for writing.
+func openReadOnlyNoFollow(path string) (*os.File, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(p,
+		windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		_ = windows.CloseHandle(h)
+		return nil, err
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 ||
+		info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
+		_ = windows.CloseHandle(h)
+		return nil, tagErr(errFile, "unsafe data file")
+	}
+	if ft, err := windows.GetFileType(h); err != nil || ft != windows.FILE_TYPE_DISK {
+		_ = windows.CloseHandle(h)
+		return nil, tagErr(errFile, "unsafe data file type")
+	}
+	f := os.NewFile(uintptr(h), path)
+	if f == nil {
+		_ = windows.CloseHandle(h)
+		return nil, tagErr(errFile, "cannot create data file handle")
+	}
+	return f, nil
 }
 
 type hostStatus int

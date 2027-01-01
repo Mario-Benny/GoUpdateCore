@@ -1,4 +1,4 @@
-# JSON Lines IPC v4 · GoUpdateCore 1.2.0
+# JSON Lines IPC v4 · GoUpdateCore 1.2.1
 
 Run `serve --stdio` beside the core executable; the runtime root is always the executable's directory. Read stdout continuously. Each UTF-8 request ends with LF and fits in 1 MiB including LF. A nonempty request_id is limited to 128 bytes. Use unique identifiers without secrets. One example per line follows.
 
@@ -8,7 +8,11 @@ Run `serve --stdio` beside the core executable; the runtime root is always the e
 {"protocol_version":4,"type":"request","request_id":"c","command":"shutdown"}
 ~~~
 
-The ready event contains ready, engine_version (1.2.0), protocol_version (4), config_schema (5), log_schema (1), commands, capabilities and auto_check on success. A failed startup reports ready=false with a reason. Each frame carries increasing seq and protocol_version. Route by type before request_id because events can share the originating ID. Responses carry success and result or a structured [error](ERROR_CODES.md).
+The ready event contains ready, engine_name (GoUpdateCore), engine_version (1.2.1), protocol_version (4), config_schema (5), log_schema (1), commands, capabilities and auto_check on success. A failed startup always reports ready=false with a structured `error` object (`code`, `category`, `retryable`, `http_status`, `message`) and exits with code 2; the legacy `reason` string is no longer emitted. Each frame carries increasing seq and protocol_version. Route by type before request_id because events can share the originating ID. Responses carry success and result or a structured [error](ERROR_CODES.md).
+
+## Protocol and configuration errors
+
+A request whose `protocol_version` is missing or not `4` receives `ProtocolMismatch` (category `protocol`) with an additional integer `supported_protocol_version` field. Malformed JSON/UTF-8 frames, malformed request fields (`type`, `request_id`), unknown commands and invalid task parameters receive `ValueError`. Configuration failures during startup or task loading use dedicated codes: `ConfigNotInitialized`, `ConfigMissing`, `ConfigInvalidJSON`, `ConfigInvalid`, `ConfigSchemaMismatch` and `ConfigReadFailed` (all category `config`). There is no automatic protocol downgrade or legacy compatibility layer.
 
 ## Admission
 
@@ -16,7 +20,7 @@ Under the server mutex, at most one active `check` and one active `download` may
 
 | Command | Parameters and result |
 | --- | --- |
-| get_version | Engine and protocol identity |
+| get_version | Structured identity: engine_name, engine_version, protocol_version, config_schema, log_schema, platform and arch |
 | heartbeat | Reset the configured heartbeat watchdog and return alive |
 | check, download | [Task fields](CONFIGURATION.md). Receive accepted and task_id before task events. |
 | get_status | Current state and a map of tasks including up to 100 terminal records. A persisted running state observed with no lock owner is reported as interrupted. This is a snapshot, not an instruction to resume. |

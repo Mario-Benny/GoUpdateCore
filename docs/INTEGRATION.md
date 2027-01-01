@@ -1,9 +1,10 @@
-# Embedding GoUpdateCore 1.2.0
+# Embedding GoUpdateCore 1.2.1
 
 Place the core executable in a private, writable directory owned by the host application. The runtime root is always the executable's directory; there is no `--data-root` option. Start by running `init`, edit the [two configuration files](CONFIGURATION.md), then validate offline. The executable never installs, elevates, extracts, executes a resource or controls the host lifecycle.
 
 ~~~powershell
 .\GoUpdateCore.exe version
+.\GoUpdateCore.exe version --json
 .\GoUpdateCore.exe init
 .\GoUpdateCore.exe validate
 .\GoUpdateCore.exe check --current-version 1 --latest-version 2
@@ -12,7 +13,7 @@ Place the core executable in a private, writable directory owned by the host app
 .\GoUpdateCore.exe serve --stdio
 ~~~
 
-Replace the example URL and allow its host before use. Task flags include --url, --filename, --asset-pattern, --threads, --current-version, --target-version, --expected-sha256, --manifest-url, --latest-version, --version-source, --version-location and --version-json-key. Check and download print JSON to stdout. CLI progress uses stderr. Read [IPC v4](IPC_PROTOCOL.md) for long-lived use. Disable both update switches for a host-driven download workflow.
+Replace the example URL and allow its host before use. `version` prints the short version text; `version --json` returns the same structured identity as IPC `get_version` (engine_name, engine_version, protocol_version, config_schema, log_schema, platform, arch). Task flags include --url, --filename, --asset-pattern, --threads, --current-version, --target-version, --expected-sha256, --manifest-url, --latest-version, --version-source, --version-location and --version-json-key. Check and download print JSON to stdout. CLI progress uses stderr. Read [IPC v4](IPC_PROTOCOL.md) for long-lived use. Disable both update switches for a host-driven download workflow.
 
 ## Architecture
 

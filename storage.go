@@ -16,17 +16,21 @@ func updateState(root string, patch map[string]any) error {
 		path := filepath.Join(root, "download", "state.json")
 		state := map[string]any{"schema_version": 2}
 		b, e := readBounded(path)
+		corrupt := false
 		if e == nil {
 			if e = json.Unmarshal(b, &state); e != nil || state == nil {
-				quarantine := fmt.Sprintf("%s.corrupt.%d", path, time.Now().UnixNano())
-				if moveErr := os.Rename(path, quarantine); moveErr != nil {
-					return fmt.Errorf("%w: corrupt state quarantine failed: %v", errCorruptState, moveErr)
-				}
-				state = map[string]any{"schema_version": 2}
-				logRuntime(root, "STATE_CORRUPTED", "quarantined="+filepath.Base(quarantine))
+				corrupt = true
 			}
+		} else if errors.Is(e, errTooLarge) {
+			corrupt = true
 		} else if !errors.Is(e, os.ErrNotExist) {
 			return e
+		}
+		if corrupt {
+			if err := quarantineCorruptState(root, path); err != nil {
+				return err
+			}
+			state = map[string]any{"schema_version": 2}
 		}
 		if state["schema_version"] != float64(2) && state["schema_version"] != 2 {
 			return tagErr(errInput, "unsupported state schema")
@@ -49,6 +53,9 @@ func readDownloadState(root string) (map[string]any, error) {
 	b, err := readBounded(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string]any{"schema_version": 2, "status": "idle"}, nil
+	}
+	if errors.Is(err, errTooLarge) {
+		return nil, tagErr(errCorruptState, "state file exceeds 1 MiB")
 	}
 	if err != nil {
 		return nil, err
@@ -102,24 +109,45 @@ func withFileLock(ctx context.Context, path string, fn func() error) error {
 	}
 }
 
-func readBounded(path string) ([]byte, error) {
-	st, e := os.Lstat(path)
-	if e != nil {
-		return nil, e
+const maxDataFileBytes = 1 << 20
+
+// quarantineCorruptState isolates a confirmed corrupt state file while the
+// caller holds the state lock. Unsafe paths are refused rather than moved.
+func quarantineCorruptState(root, path string) error {
+	st, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
 	}
 	if !st.Mode().IsRegular() || redirected(st) {
-		return nil, tagErr(errFile, "unsafe data file")
+		return tagErr(errFile, "unsafe state path")
 	}
-	f, e := os.Open(path)
+	quarantine := fmt.Sprintf("%s.corrupt.%d", path, time.Now().UnixNano())
+	if err := os.Rename(path, quarantine); err != nil {
+		return fmt.Errorf("%w: corrupt state quarantine failed: %v", errCorruptState, err)
+	}
+	logRuntime(root, "STATE_CORRUPTED", "quarantined="+filepath.Base(quarantine))
+	return nil
+}
+
+// readBounded reads an internal data file through a read-only, no-follow
+// handle whose type is validated. It never opens the path for writing.
+func readBounded(path string) ([]byte, error) {
+	f, e := openReadOnlyNoFollow(path)
 	if e != nil {
 		return nil, e
 	}
 	defer f.Close()
-	b, e := io.ReadAll(io.LimitReader(f, 1<<20+1))
-	if len(b) > 1<<20 {
-		return nil, tagErr(errFile, "data file exceeds 1 MiB")
+	b, e := io.ReadAll(io.LimitReader(f, maxDataFileBytes+1))
+	if len(b) > maxDataFileBytes {
+		return nil, fmt.Errorf("%w: %w", errFile, errTooLarge)
 	}
-	return b, e
+	if e != nil {
+		return nil, e
+	}
+	return b, nil
 }
 
 func safeDir(path string) error {
@@ -145,6 +173,8 @@ func safeDir(path string) error {
 	}
 	return nil
 }
+
+var checkSpace = space
 
 func space(path string, n int64) error {
 	free, e := freeBytes(path)

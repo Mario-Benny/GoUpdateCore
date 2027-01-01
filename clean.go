@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 type cleanResult struct {
@@ -97,7 +99,148 @@ func validTaskCache(path string) (bool, error) {
 	}
 	return true, nil
 }
+
+// taskCacheDelivered reports whether a complete Range task cache can be
+// reliably attributed to a file that was already published. Evidence required:
+// a valid resume state, no merged.tmp (the merge result is moved by publish),
+// every expected part complete at its exact boundary, and an existing regular
+// final file with the recorded size and, when configured, matching SHA-256.
+// A missing state.json or an unlisted directory is never treated as proof.
+func taskCacheDelivered(path, downloadRoot string) (bool, error) {
+	resume, err := readResume(filepath.Join(path, "resume.json"))
+	if err != nil || resume.Schema != 1 || resume.Asset.Name == "" || resume.Asset.Size <= 0 || resume.Threads < 1 || resume.Threads > 64 || resume.Asset.Size > 1<<40 {
+		return false, nil
+	}
+	if !validStrongETag(resume.ETag) || resume.Asset.URL == "" {
+		return false, nil
+	}
+	if err := validResourceName(resume.Asset.Name); err != nil {
+		return false, nil
+	}
+	if err := validateExpectedHash(resume.Asset.SHA256, true); err != nil {
+		return false, nil
+	}
+	if _, err := os.Lstat(filepath.Join(path, "merged.tmp")); err == nil {
+		return false, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	for i := 0; i < resume.Threads; i++ {
+		start := resume.Asset.Size * int64(i) / int64(resume.Threads)
+		end := resume.Asset.Size*int64(i+1)/int64(resume.Threads) - 1
+		bound := end - start + 1
+		info, err := os.Lstat(filepath.Join(path, fmt.Sprintf("part_%02d.part", i)))
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if !info.Mode().IsRegular() || redirected(info) || info.Size() != bound {
+			return false, nil
+		}
+	}
+	final := filepath.Join(downloadRoot, resume.Asset.Name)
+	info, err := os.Lstat(final)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() || redirected(info) || info.Size() != resume.Asset.Size {
+		return false, nil
+	}
+	digest, err := verifyDigest(context.Background(), final, resume.Asset)
+	if err != nil || !strings.EqualFold(digest, resume.Asset.SHA256) {
+		return false, nil
+	}
+	return true, nil
+}
+
+func removeTaskCache(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || redirected(info) {
+		return tagErr(errFile, "unsafe task cache path")
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return err
+	}
+	for _, item := range entries {
+		name := item.Name()
+		if name != "resume.json" && name != "merged.tmp" && !stateWritePattern.MatchString(name) && !partNamePattern.MatchString(name) {
+			return tagErr(errFile, "unexpected cache entry")
+		}
+		entryInfo, err := os.Lstat(filepath.Join(path, name))
+		if err != nil {
+			return err
+		}
+		if !entryInfo.Mode().IsRegular() || redirected(entryInfo) {
+			return tagErr(errFile, "unsafe cache entry")
+		}
+		if err := os.Remove(filepath.Join(path, name)); err != nil {
+			return err
+		}
+	}
+	return os.Remove(path)
+}
+
+// sweepDeliveredTaskCaches removes only caches proven to have completed
+// publication. The caller must hold the shared download lock.
+func sweepDeliveredTaskCaches(root string) ([]string, error) {
+	downloadRoot := filepath.Join(root, "download")
+	temp := filepath.Join(downloadRoot, "temp")
+	tempInfo, err := os.Lstat(temp)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !tempInfo.IsDir() || redirected(tempInfo) {
+		return nil, tagErr(errFile, "download temp is unsafe")
+	}
+	entries, err := os.ReadDir(temp)
+	if err != nil {
+		return nil, err
+	}
+	var cleaned []string
+	for _, entry := range entries {
+		if !taskDirPattern.MatchString(entry.Name()) {
+			continue
+		}
+		candidate := filepath.Join(temp, entry.Name())
+		valid, err := validTaskCache(candidate)
+		if err != nil {
+			return cleaned, err
+		}
+		if !valid {
+			continue
+		}
+		delivered, err := taskCacheDelivered(candidate, downloadRoot)
+		if err != nil {
+			return cleaned, err
+		}
+		if !delivered {
+			continue
+		}
+		if err := removeTaskCache(candidate); err != nil {
+			return cleaned, err
+		}
+		cleaned = append(cleaned, candidate)
+	}
+	return cleaned, nil
+}
+
 func runClean(root string, all, dry bool) (cleanResult, error) {
+	return runCleanWithPolicy(root, all, dry, true)
+}
+
+func runCleanWithPolicy(root string, all, dry, clearTempOnSuccess bool) (cleanResult, error) {
 	result := cleanResult{Paths: []string{}, DryRun: dry}
 	downloadRoot := filepath.Join(root, "download")
 	err := checkExistingDir(downloadRoot)
@@ -127,7 +270,11 @@ func runClean(root string, all, dry bool) (cleanResult, error) {
 				if err != nil {
 					return err
 				}
-				if all || !valid {
+				delivered, err := taskCacheDelivered(candidate, downloadRoot)
+				if err != nil {
+					return err
+				}
+				if all || !valid || delivered && clearTempOnSuccess {
 					candidates = append(candidates, candidate)
 				}
 			}
@@ -136,7 +283,7 @@ func runClean(root string, all, dry bool) (cleanResult, error) {
 		}
 		statePath := filepath.Join(downloadRoot, "state.json")
 		if _, err := os.Lstat(statePath); err == nil {
-			if st, e := os.Lstat(statePath); e != nil || !st.Mode().IsRegular() {
+			if st, e := os.Lstat(statePath); e != nil || !st.Mode().IsRegular() || redirected(st) {
 				return tagErr(errFile, "unsafe state path")
 			}
 			state, stateErr := readDownloadState(root)
@@ -186,20 +333,7 @@ func runClean(root string, all, dry bool) (cleanResult, error) {
 				return err
 			}
 			if info.IsDir() {
-				entries, e := os.ReadDir(path)
-				if e != nil {
-					return e
-				}
-				for _, item := range entries {
-					name := item.Name()
-					if name != "resume.json" && name != "merged.tmp" && !stateWritePattern.MatchString(name) && !partNamePattern.MatchString(name) {
-						return tagErr(errFile, "unexpected cache entry")
-					}
-					if err = os.Remove(filepath.Join(path, name)); err != nil {
-						return err
-					}
-				}
-				if err = os.Remove(path); err != nil {
+				if err = removeTaskCache(path); err != nil {
 					return err
 				}
 			} else {

@@ -117,8 +117,10 @@ func (s *ipcServer) write(v map[string]any) {
 // not produce an error-level record by themselves.
 func eventForCode(code string) string {
 	switch code {
-	case "ValueError":
+	case "ValueError", "ProtocolMismatch":
 		return "INVALID_INPUT"
+	case "ConfigNotInitialized", "ConfigMissing", "ConfigInvalidJSON", "ConfigInvalid", "ConfigSchemaMismatch", "ConfigReadFailed":
+		return "CONFIG_INVALID"
 	case "NetworkError", "HTTPError":
 		return "NETWORK_ERROR"
 	case "RateLimited":
@@ -137,7 +139,14 @@ func eventForCode(code string) string {
 }
 
 func (s *ipcServer) error(id, code, msg string) {
+	s.errorWith(id, code, msg, nil)
+}
+
+func (s *ipcServer) errorWith(id, code, msg string, extra map[string]any) {
 	d := diagnosticForCode(code, msg)
+	for k, v := range extra {
+		d[k] = v
+	}
 	if ev := eventForCode(code); ev != "" {
 		trace{root: s.root, p: s.policy.Log}.emit(ev, "code="+code+" message="+msg)
 	}
@@ -367,23 +376,18 @@ func (s *ipcServer) reserveAutoDownload(checkID string, result checkResult, poli
 	return id, ctx, ""
 }
 
-func (s *ipcServer) startConfiguredCheck() {
-	user, core, err := loadConfig(s.root)
-	if err != nil {
-		s.readyFailure(err)
-		return
-	}
-	policy, err := parsePolicy(core)
-	if err != nil {
-		s.readyFailure(err)
-		return
-	}
-	params, err := resolveParams(user, nil, policy)
-	if err != nil {
-		s.readyFailure(err)
-		return
-	}
-	s.write(map[string]any{"type": "event", "event": "ready", "data": map[string]any{"ready": true, "auto_check": policy.AutoCheck, "engine_version": version, "protocol_version": protocolVersion, "config_schema": configSchema, "log_schema": logSchema, "commands": []string{"get_version", "heartbeat", "get_status", "check", "download", "cancel", "clean", "shutdown"}, "capabilities": []string{"range", "resume", "sha256", "ed25519", "release_notes", "log_v1"}}})
+// failStartup emits one structured ready failure and marks the IPC process
+// for a consistent configuration-failure exit.
+func (s *ipcServer) failStartup(err error) {
+	tr := trace{root: s.root, p: s.policy.Log}
+	tr.emit("CONFIG_INVALID", errorDetail(err))
+	tr.emit("CORE_START_FAILED", errorDetail(err))
+	finalizeLog(s.root)
+	s.write(map[string]any{"type": "event", "event": "ready", "data": map[string]any{"ready": false, "error": diagnostic(err)}})
+	s.exit = "config_error"
+}
+
+func (s *ipcServer) startConfiguredCheck(core map[string]any, policy corePolicy, params taskParams) {
 	if !policy.AutoCheck {
 		return
 	}
@@ -405,32 +409,27 @@ func (s *ipcServer) startConfiguredCheck() {
 	go s.runGuarded(id, func() { s.task(ctx, id, "check", params, core, policy) })
 }
 
-func (s *ipcServer) readyFailure(err error) {
-	s.write(map[string]any{"type": "event", "event": "ready", "data": map[string]any{"ready": false, "reason": err.Error()}})
-}
-
 func (s *ipcServer) serve() {
 	if s.tasks == nil {
 		s.tasks = map[string]*ipcTask{}
 	}
 	s.lost = make(chan struct{})
 	s.policy, _ = parsePolicy(nil)
+	var core map[string]any
+	var policy corePolicy
+	var params taskParams
 	if s.startup {
-		_, core, err := loadConfig(s.root)
+		user, loaded, err := loadConfig(s.root)
+		core = loaded
 		if err == nil {
-			var pe error
-			s.policy, pe = parsePolicy(core)
-			if pe != nil {
-				err = pe
+			policy, err = parsePolicy(core)
+			if err == nil {
+				s.policy = policy
+				params, err = resolveParams(user, nil, policy)
 			}
 		}
 		if err != nil {
-			tr := trace{root: s.root, p: s.policy.Log}
-			tr.emit("CONFIG_INVALID", errorDetail(err))
-			tr.emit("CORE_START_FAILED", errorDetail(err))
-			finalizeLog(s.root)
-			s.write(map[string]any{"type": "event", "event": "ready", "data": map[string]any{"ready": false, "error": diagnostic(err)}})
-			s.exit = "config_error"
+			s.failStartup(err)
 			return
 		}
 	}
@@ -448,7 +447,8 @@ func (s *ipcServer) serve() {
 		finalizeLog(s.root)
 	}()
 	if s.startup {
-		s.startConfiguredCheck()
+		s.write(map[string]any{"type": "event", "event": "ready", "data": map[string]any{"ready": true, "auto_check": policy.AutoCheck, "engine_name": engineName, "engine_version": version, "protocol_version": protocolVersion, "config_schema": configSchema, "log_schema": logSchema, "commands": []string{"get_version", "heartbeat", "get_status", "check", "download", "cancel", "clean", "shutdown"}, "capabilities": []string{"range", "resume", "sha256", "ed25519", "release_notes", "log_v1"}}})
+		s.startConfiguredCheck(core, policy, params)
 	}
 	type input struct {
 		line []byte
@@ -534,11 +534,15 @@ loop:
 			Params   map[string]any `json:"params"`
 		}
 		if err := json.Unmarshal(bytes.TrimSpace(line), &request); err != nil || !utf8.Valid(line) {
-			s.error("", "ValueError", "invalid JSON or parameter types")
+			s.error("", "ValueError", "invalid JSON frame or parameter types")
 			continue
 		}
-		if request.Protocol != protocolVersion || request.Type != "request" || request.ID == "" || len(request.ID) > 128 {
-			s.error(request.ID, "ValueError", "invalid IPC request or unsupported protocol version")
+		if request.Protocol != protocolVersion {
+			s.errorWith(request.ID, "ProtocolMismatch", fmt.Sprintf("unsupported protocol_version %d; supported protocol_version is %d", request.Protocol, protocolVersion), map[string]any{"supported_protocol_version": protocolVersion})
+			continue
+		}
+		if request.Type != "request" || request.ID == "" || len(request.ID) > 128 {
+			s.error(request.ID, "ValueError", "invalid IPC request fields")
 			continue
 		}
 		if request.Params == nil {
@@ -549,7 +553,7 @@ loop:
 		var startGate chan struct{}
 		switch request.Command {
 		case "get_version":
-			result = map[string]any{"engine_name": "GoUpdateCore", "engine_version": version, "protocol_version": protocolVersion}
+			result = versionInfo()
 		case "heartbeat":
 			if interval > 0 {
 				timer.Reset(interval)
@@ -647,7 +651,7 @@ loop:
 				break
 			}
 			var cleaned cleanResult
-			cleaned, err = runClean(s.root, all, dry)
+			cleaned, err = runCleanWithPolicy(s.root, all, dry, s.policy.ClearTemp)
 			if err == nil {
 				tr.emit("CACHE_CLEANED", fmt.Sprintf("paths=%d bytes=%d dry_run=%v", len(cleaned.Paths), cleaned.Bytes, dry))
 				if !dry {

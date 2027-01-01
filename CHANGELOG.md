@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.1
+
+- Unified IPC `ready` failures as structured `error` objects and added `ProtocolMismatch` with `supported_protocol_version`. Invalid JSON, request fields, task parameters and configuration failures have distinct stable error codes.
+- Added classified configuration errors, `version --json`, and shared structured identity fields for CLI and IPC `get_version`.
+- Hardened downloads: delivered-orphan cache cleanup gated by `cleanup.clear_temp_on_success`, batched stream disk checks, secure no-follow part-file opening, digest validation for pre-resolved resources, and special-purpose IP filtering with a local-proxy-safe design.
+- Structured log redaction keeps URL schemes, safe host names and diagnostic fields while hiding credentials, cookies, userinfo and signed-URL secrets, including quoted values and values containing spaces, pipes or escaped characters.
+- Hardened internal state against polluted responses: response headers are capped at 64 KiB, ETag and Content-Range values are length- and format-validated and never echoed into state or errors, and serialized state writes are limited to 1 MiB. Oversized or corrupt `state.json` is quarantined and rebuilt; invalid `resume.json` is discarded as a cache; `clean` and downloads recover automatically. Configuration files are never auto-recovered.
+- File safety: part files are verified on the opened no-follow handle before truncation (no `O_TRUNC`/`CREATE_ALWAYS`), and bounded state reads use a read-only, handle-validated opener. Windows reserved device names are rejected during resource-name validation. Delivered-cache cleanup requires a verified recorded SHA-256.
+- Documented when configuration changes take effect. Configuration Schema 5, JSON Lines IPC v4 and LOG Schema 1 are unchanged.
+
 ## 1.2.0
 
 - Fixed all runtime paths beside the executable. Downloads are delivered only to `download/`.

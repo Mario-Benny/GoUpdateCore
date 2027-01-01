@@ -94,6 +94,11 @@ func runDownloadTaskResolved(ctx context.Context, root string, params taskParams
 			return result, err
 		}
 	}
+	// Re-check the digest requirement for pre-resolved resources and for the
+	// unknown-length streaming branch, which both skip resolveResource here.
+	if err := validateExpectedHash(info.ExpectedSHA256, policy.SHARequired); err != nil {
+		return result, err
+	}
 	if err := ensureDownloadDirs(root); err != nil {
 		return result, err
 	}
@@ -114,6 +119,13 @@ func runDownloadTaskResolved(ctx context.Context, root string, params taskParams
 	err = withTryFileLock(filepath.Join(root, "download", ".download.lock"), func() error {
 		if info.Size > policy.MaxSize {
 			return inputErr("resource exceeds max_file_size_mb")
+		}
+		if policy.ClearTemp {
+			if cleaned, cleanErr := sweepDeliveredTaskCaches(root); cleanErr != nil {
+				tr.emit("CLEANUP_FAILED", "orphaned cache cleanup failed: "+cleanErr.Error())
+			} else if len(cleaned) > 0 {
+				tr.emit("CACHE_CLEANED", fmt.Sprintf("paths=%d orphaned=true", len(cleaned)))
+			}
 		}
 		if err := updateState(root, map[string]any{"schema_version": 2, "status": "running", "task_id": id, "resource": info, "downloaded_bytes": 0, "total_bytes": info.Size}); err != nil {
 			return err
@@ -167,7 +179,7 @@ func runDownloadTaskResolved(ctx context.Context, root string, params taskParams
 			if errors.Is(downloadErr, context.Canceled) {
 				status = "cancelled"
 			}
-			if stateErr := updateState(root, map[string]any{"status": status, "error": downloadErr.Error(), "downloaded_bytes": received.Load()}); stateErr != nil {
+			if stateErr := updateState(root, map[string]any{"status": status, "error": safeField(downloadErr.Error()), "downloaded_bytes": received.Load()}); stateErr != nil {
 				logRuntime(root, "CLEANUP_FAILED", "download failure state update failed: "+stateErr.Error())
 				return fmt.Errorf("%w; state: %v", downloadErr, stateErr)
 			}

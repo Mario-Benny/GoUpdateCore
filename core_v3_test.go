@@ -70,7 +70,7 @@ func TestTextLogConcurrencyAndFormat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), " | ERROR | INTERNAL_ERROR | Internal core error | [redacted]") {
+	if !strings.Contains(string(data), " | ERROR | INTERNAL_ERROR | Internal core error | https://host/[redacted]") {
 		t.Fatalf("unknown event or credential redaction failed: %s", data)
 	}
 	if bytes.Contains(data, []byte("u:p")) || strings.Contains(string(data), "HEARTBEAT_RECEIVED") {
@@ -268,7 +268,7 @@ func TestRetryCancellationAndLimits(t *testing.T) {
 	}
 	dir := filepath.Join(root, "download", "temp", "task_1234567890abcdef")
 	os.Mkdir(dir, 0700)
-	if e := atomicJSON(filepath.Join(dir, "resume.json"), resumeState{Schema: 1, Threads: 64, Asset: asset{URL: "https://example.org/f", Size: 1 << 25}, ETag: "strong"}); e != nil {
+	if e := atomicJSON(filepath.Join(dir, "resume.json"), resumeState{Schema: 1, Threads: 64, Asset: asset{URL: "https://example.org/f", Size: 1 << 25}, ETag: `"strong"`}); e != nil {
 		t.Fatal(e)
 	}
 	if r, e := runClean(root, false, false); e != nil || len(r.Paths) != 0 {

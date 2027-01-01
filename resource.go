@@ -14,8 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"regexp"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -56,7 +54,6 @@ type resourceInfo struct {
 }
 
 var metadataClientFactory = secureClient
-var contentRangeTotal = regexp.MustCompile(`^bytes [0-9]+-[0-9]+/([0-9]+)$`)
 
 func fetchContext(ctx context.Context, raw string, hosts []any, limit int64, core map[string]any) ([]byte, error) {
 	policy, err := parsePolicy(core)
@@ -197,14 +194,11 @@ func probeSize(ctx context.Context, raw string, core map[string]any, policy core
 	}
 	var size int64
 	if resp.StatusCode == 206 {
-		match := contentRangeTotal.FindStringSubmatch(resp.Header.Get("Content-Range"))
-		if len(match) != 2 {
+		cs, ce, ct, ok := parseContentRange(resp.Header.Get("Content-Range"))
+		if !ok || cs != 0 || ce != 0 {
 			return 0, tagErr(errVerification, "invalid Content-Range in size probe")
 		}
-		size, err = strconv.ParseInt(match[1], 10, 64)
-		if err != nil {
-			return 0, err
-		}
+		size = ct
 	}
 	if resp.StatusCode == 200 {
 		size = resp.ContentLength

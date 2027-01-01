@@ -1,8 +1,8 @@
 # Dependencies
 
-GoUpdateCore uses golang.org/x/sys v0.46.0 with the module checksums recorded in go.sum. Linux uses unix.Renameat2 with RENAME_NOREPLACE. Darwin uses unix.RenamexNp with RENAME_EXCL, exposed by the Go project's syscall bindings for CGO-free builds. Windows uses standard-library system calls and does not compile x/sys into its executable.
+GoUpdateCore uses golang.org/x/sys v0.46.0 with the module checksums recorded in go.sum. Linux uses unix.Renameat2 with RENAME_NOREPLACE plus Unix no-follow file opening. Darwin uses unix.RenamexNp with RENAME_EXCL plus Unix no-follow file opening, exposed by the Go project's syscall bindings for CGO-free builds. Windows uses x/sys/windows for reparse-point-safe file opening (`CreateFile` with `FILE_FLAG_OPEN_REPARSE_POINT`, `GetFileInformationByHandle` and `GetFileType`) in addition to standard-library system calls.
 
-GoUpdateCore uses the Zlib License. The dependency retains its own BSD-3-Clause license. The build driver includes the upstream license as x-sys-LICENSE.txt in Linux and macOS packages.
+GoUpdateCore uses the Zlib License. The dependency retains its own BSD-3-Clause license. The build driver includes the upstream license as x-sys-LICENSE.txt in every platform package.
 
 ## Upstream license text
 

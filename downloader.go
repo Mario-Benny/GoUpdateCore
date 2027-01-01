@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +37,12 @@ func retryDelay(attempt int) time.Duration {
 type downloadStageFn func(string, int64, int64)
 
 const defaultRetryCount = 3
+
+const (
+	maxResponseHeaderBytes = 64 << 10
+	maxETagBytes           = 256
+	maxContentRangeBytes   = 128
+)
 
 var errRangeUnsupported = errors.New("server ignored Range")
 
@@ -79,6 +86,9 @@ func atomicJSON(path string, v any) error {
 	if e != nil {
 		return tagErr(errInternal, "cannot encode JSON state: %v", e)
 	}
+	if len(b) > maxDataFileBytes {
+		return tagErr(errFile, "internal state exceeds 1 MiB")
+	}
 	tmp, e := os.CreateTemp(filepath.Dir(path), ".state-*.tmp")
 	if e != nil {
 		return tagErr(errFile, "cannot create state temporary file: %v", e)
@@ -106,6 +116,9 @@ func readResume(path string) (resumeState, error) {
 	if errors.Is(e, os.ErrNotExist) {
 		return v, nil
 	}
+	if errors.Is(e, errTooLarge) {
+		return v, tagErr(errCorruptResume, "resume state exceeds 1 MiB")
+	}
 	if e != nil {
 		return v, e
 	}
@@ -116,7 +129,52 @@ func readResume(path string) (resumeState, error) {
 	if v.Schema != 1 {
 		return v, tagErr(errCorruptResume, "unsupported resume state")
 	}
+	if v.ETag != "" && !validStrongETag(v.ETag) {
+		return v, tagErr(errCorruptResume, "invalid resume state")
+	}
 	return v, nil
+}
+
+// validStrongETag admits one bounded, quoted, strong entity-tag. Weak,
+// malformed, control-bearing and overlong values are never reused for resume
+// or sent as If-Range.
+func validStrongETag(tag string) bool {
+	if len(tag) < 2 || len(tag) > maxETagBytes || tag[0] != '"' || tag[len(tag)-1] != '"' {
+		return false
+	}
+	for i := 1; i < len(tag)-1; i++ {
+		c := tag[i]
+		if c < 0x21 || c == '"' || c > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func strongETag(raw string) string {
+	if validStrongETag(raw) {
+		return raw
+	}
+	return ""
+}
+
+var contentRangePattern = regexp.MustCompile(`^bytes (0|[1-9][0-9]{0,18})-(0|[1-9][0-9]{0,18})/(0|[1-9][0-9]{0,18})$`)
+
+func parseContentRange(raw string) (start, end, total int64, ok bool) {
+	if len(raw) == 0 || len(raw) > maxContentRangeBytes {
+		return 0, 0, 0, false
+	}
+	m := contentRangePattern.FindStringSubmatch(raw)
+	if len(m) != 4 {
+		return 0, 0, 0, false
+	}
+	start, e1 := strconv.ParseInt(m[1], 10, 64)
+	end, e2 := strconv.ParseInt(m[2], 10, 64)
+	total, e3 := strconv.ParseInt(m[3], 10, 64)
+	if e1 != nil || e2 != nil || e3 != nil || start < 0 || end < start || total <= 0 || end >= total {
+		return 0, 0, 0, false
+	}
+	return start, end, total, true
 }
 func identity(a, b asset) bool {
 	return a.URL == b.URL && a.Size == b.Size && strings.EqualFold(a.SHA256, b.SHA256) && a.Name == b.Name
@@ -125,9 +183,9 @@ func rangeHeaders(r *http.Response, start, end, total int64) error {
 	if r.StatusCode != 206 {
 		return tagErr(errVerification, "expected 206, got %d", r.StatusCode)
 	}
-	want := fmt.Sprintf("bytes %d-%d/%d", start, end, total)
-	if r.Header.Get("Content-Range") != want {
-		return tagErr(errVerification, "invalid Content-Range: %q", r.Header.Get("Content-Range"))
+	hs, he, ht, ok := parseContentRange(r.Header.Get("Content-Range"))
+	if !ok || hs != start || he != end || ht != total {
+		return tagErr(errVerification, "invalid Content-Range")
 	}
 	if r.ContentLength >= 0 && r.ContentLength != end-start+1 {
 		return tagErr(errVerification, "invalid Content-Length")
@@ -142,7 +200,7 @@ func request(ctx context.Context, client *http.Client, a asset, start, end int64
 	req.Header.Set("Accept-Encoding", "identity")
 	if start >= 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
-		if tag != "" {
+		if validStrongETag(tag) {
 			req.Header.Set("If-Range", tag)
 		}
 	}
@@ -254,7 +312,13 @@ func downloadLockedDetailed(ctx context.Context, client *http.Client, a asset, r
 	}
 	old, e := readResume(statePath)
 	if e != nil {
-		return publishedFile{}, e
+		if errors.Is(e, errCorruptResume) {
+			// An oversized, malformed or unsafe-validator resume state is an
+			// invalid cache: discard its fields and rebuild under the lock.
+			old = resumeState{}
+		} else {
+			return publishedFile{}, e
+		}
 	}
 	probe, e := retryRequest(ctx, client, a, 0, 0, retries)
 	if e != nil {
@@ -265,10 +329,7 @@ func downloadLockedDetailed(ctx context.Context, client *http.Client, a asset, r
 		return publishedFile{}, responseError(probe)
 	}
 	rangeOK := probe.StatusCode == 206 && rangeHeaders(probe, 0, 0, a.Size) == nil
-	tag := probe.Header.Get("ETag")
-	if strings.HasPrefix(tag, "W/") {
-		tag = ""
-	}
+	tag := strongETag(probe.Header.Get("ETag"))
 	io.Copy(io.Discard, io.LimitReader(probe.Body, 2))
 	probe.Body.Close()
 	if threads > 1 && tag == "" && a.SHA256 == "" {
@@ -283,7 +344,7 @@ func downloadLockedDetailed(ctx context.Context, client *http.Client, a asset, r
 	if threads == 1 && !rangeOK {
 		tag = ""
 	}
-	reuse := verifyETag && old.Schema == 1 && identity(old.Asset, a) && old.Threads == threads && old.ETag != "" && old.ETag == tag
+	reuse := verifyETag && old.Schema == 1 && identity(old.Asset, a) && old.Threads == threads && validStrongETag(old.ETag) && old.ETag == tag
 
 	if !reuse {
 		if old.Schema == 1 && old.Threads != threads && reset != nil {
@@ -334,8 +395,15 @@ func downloadLockedDetailed(ctx context.Context, client *http.Client, a asset, r
 			defer wg.Done()
 			size := int64(0)
 			if reuse {
-				if st, err := os.Stat(part); err == nil {
-					size = st.Size()
+				if f, openErr := openRegularNoFollow(part, false, false); openErr == nil {
+					if st, statErr := f.Stat(); statErr == nil {
+						size = st.Size()
+					}
+					_ = f.Close()
+				} else if !errors.Is(openErr, os.ErrNotExist) {
+					errs <- tagErr(errFile, "cannot open part file: %v", openErr)
+					cancel()
+					return
 				}
 			}
 			if size > end-start+1 {
@@ -354,6 +422,7 @@ func downloadLockedDetailed(ctx context.Context, client *http.Client, a asset, r
 			}
 			var lastErr error
 			attempts := 0
+			truncateNext := false
 			for attempt := 0; attempt <= retries; attempt++ {
 				if ctx.Err() != nil {
 					errs <- ctx.Err()
@@ -379,12 +448,7 @@ func downloadLockedDetailed(ctx context.Context, client *http.Client, a asset, r
 						return
 					}
 					if useRange && r.StatusCode == 200 && threads == 1 {
-						if truncErr := os.Truncate(part, 0); truncErr != nil {
-							r.Body.Close()
-							errs <- tagErr(errFile, "cannot truncate part: %v", truncErr)
-							cancel()
-							return
-						}
+						truncateNext = true
 						mu.Lock()
 						total -= size
 						mu.Unlock()
@@ -402,9 +466,22 @@ func downloadLockedDetailed(ctx context.Context, client *http.Client, a asset, r
 						e = tagErr(errVerification, "ETag changed")
 					}
 					if e == nil {
-						f, fe := os.OpenFile(part, os.O_CREATE|os.O_WRONLY, 0600)
-						if fe == nil {
-							_, fe = f.Seek(size, io.SeekStart)
+						f, fe := openRegularNoFollow(part, true, false)
+						if fe != nil {
+							fe = tagErr(errFile, "cannot open part file: %v", fe)
+						} else {
+							if truncateNext {
+								if te := f.Truncate(0); te != nil {
+									fe = tagErr(errFile, "cannot truncate part: %v", te)
+								} else {
+									truncateNext = false
+								}
+							}
+							if fe == nil {
+								if _, se := f.Seek(size, io.SeekStart); se != nil {
+									fe = tagErr(errFile, "cannot seek part: %v", se)
+								}
+							}
 						}
 						if fe == nil {
 							buf := make([]byte, 64*1024)
@@ -444,8 +521,6 @@ func downloadLockedDetailed(ctx context.Context, client *http.Client, a asset, r
 									break
 								}
 							}
-						} else if fe != nil {
-							fe = tagErr(errFile, "cannot open part file: %v", fe)
 						}
 						if f != nil {
 							if se := f.Sync(); fe == nil && se != nil {
@@ -489,11 +564,7 @@ func downloadLockedDetailed(ctx context.Context, client *http.Client, a asset, r
 						tr.notify("retry", fields)
 					}
 					if tag == "" && size > 0 {
-						if te := os.Truncate(part, 0); te != nil {
-							errs <- tagErr(errFile, "cannot truncate part: %v", te)
-							cancel()
-							return
-						}
+						truncateNext = true
 						mu.Lock()
 						total -= size
 						mu.Unlock()
@@ -545,12 +616,12 @@ func downloadLockedDetailed(ctx context.Context, client *http.Client, a asset, r
 		stage("download_merging", a.Size, a.Size)
 	}
 	merged := filepath.Join(dir, "merged.tmp")
-	out, e := os.OpenFile(merged, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	out, e := openRegularNoFollow(merged, true, true)
 	if e != nil {
 		return publishedFile{}, tagErr(errFile, "cannot create merged file: %v", e)
 	}
 	for i := 0; i < threads; i++ {
-		f, fe := os.Open(filepath.Join(dir, fmt.Sprintf("part_%02d.part", i)))
+		f, fe := openRegularNoFollow(filepath.Join(dir, fmt.Sprintf("part_%02d.part", i)), false, false)
 		if fe != nil {
 			out.Close()
 			return publishedFile{}, tagErr(errFile, "cannot open part for merge: %v", fe)

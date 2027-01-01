@@ -1,4 +1,4 @@
-# Interface changes in GoUpdateCore 1.2.0
+# Interface changes in GoUpdateCore 1.2.1
 
 See [configuration](CONFIGURATION.md) and [IPC](IPC_PROTOCOL.md) for the current contract.
 
@@ -11,6 +11,7 @@ See [configuration](CONFIGURATION.md) and [IPC](IPC_PROTOCOL.md) for the current
 | Publication | Staged file is verified in `download/temp/` and moved atomically without overwrite: `MoveFileExW` flags=0 on Windows, `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)` on macOS via `golang.org/x/sys`; no hard links and no copy fallback | Ensure `download/` is on a single filesystem and has room for the transfer; an existing filename returns `FileError`. |
 | Versions | Decimal segments, Alpha, Beta, RC, optional build metadata; regular non-symlink version files | Handle unknown and check_failed separately. |
 | Signature | Manifest schema 1, Python-compatible canonical test fixture, Ed25519; trusted keys configured in `userdata.json` | Supply trusted public keys in `trusted_manifest_keys`; a calculated hash alone does not authenticate the source. |
-| Diagnostics | [Text LOG schema 1](LOGGING_SPEC.md) + [error codes](ERROR_CODES.md) | Parse `timestamp | level | event | message | detail`; use IPC v4 results for decisions. |
+| Diagnostics | [Text LOG schema 1](LOGGING_SPEC.md) + [error codes](ERROR_CODES.md); structured `ready` errors; `ProtocolMismatch`; classified configuration and `version --json` / `get_version` identity | Parse timestamp, level, event, message, detail; use structured error `code`/`category` instead of message matching. |
+| Reliability | Delivered-orphan cache cleanup respects `cleanup.clear_temp_on_success`; batched stream space checks; secure part opening; special-purpose IP ranges filtered consistently | Keep `download/` on one filesystem, leave `clear_temp_on_success` configured as intended, and use `allow_private_hosts` only for trusted private environments. |
 | Lifecycle | Host owns installation and execution | There is no install command or worker. |
 | Platforms | Windows validated natively, Linux/macOS cross-build validated with CGO-free exclusive rename | Native non-Windows validation is still pending. |

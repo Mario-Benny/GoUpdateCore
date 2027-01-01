@@ -1,6 +1,6 @@
 # Text LOG specification · schema 1
 
-GoUpdateCore 1.2.0 uses one UTF-8 text log per process in the logs directory beside the executable. There is no 24-field CSV, no rotation, no asynchronous queue and no per-task log file.
+GoUpdateCore 1.2.1 uses one UTF-8 text log per process in the logs directory beside the executable. There is no 24-field CSV, no rotation, no asynchronous queue and no per-task log file.
 
 ## File and record format
 
@@ -16,14 +16,17 @@ Every emit opens the log, appends and closes it. This keeps writes synchronous a
 
 ## Redaction, escaping and trust
 
-`detail` is sanitized before writing:
+`detail` is sanitized before writing. Redaction is structured so diagnostic context is retained instead of replacing the whole field:
 
-- Any text matching `(?i)https?://|socks5://|authorization|bearer |token|password|passwd|secret|api[_-]?key|://|[?&][^=\s]+=` is replaced as a whole with `[redacted]`.
-- Otherwise detail is capped at 1024 runes with `...` appended when truncated.
+- URLs keep their scheme and safe host with optional port; userinfo, path, query and fragment are replaced. For example `https://user:pass@example.com:8443/path?token=x` becomes `https://example.com:8443/[redacted]`, and `http://example.com/file.zip` becomes `http://example.com/[redacted]`.
+- `Bearer` credentials keep the scheme keyword and receive `[redacted]` for the token.
+- `Cookie` and `Set-Cookie` values are replaced with `[redacted]`.
+- Sensitive key/value pairs keep the key and separator while the value becomes `[redacted]`. Keys cover authorization and proxy authorization, token variants, API keys, passwords and passphrases, secrets, signatures and signed-URL credential fields, and user names. Quoted values (single or double quotes, including escaped quotes) are consumed through the closing quote; unquoted values may contain spaces, pipes or other punctuation and are scanned until a known diagnostic field boundary or the end of the field, so a credential is redacted as a whole. Structured field redaction runs before generic text escaping. Non-sensitive diagnostic fields such as `code=NetworkError`, `stage=download_retrying`, `attempt=2`, `status=503` and `retryable=true` are preserved.
+- The sanitized detail is capped at 1024 runes with `...` appended when truncated.
 - Invalid UTF-8 is repaired with U+FFFD.
 - Backslash becomes `\\`; `|` becomes `\u007c`; LF, CR, TAB, U+2028, U+2029 and other C0/C1 control characters become `\n`, `\r`, `\t`, `\u2028`, `\u2029`, `\uXXXX`.
 
-These rules keep each record on a single physical line and prevent external text from forging fields. Treat every log line as untrusted text; never evaluate formulas, run commands or render untrusted markup.
+These rules keep each record on a single physical line, prevent external text from forging fields, and avoid leaking credentials, cookies, URL userinfo or signed-URL secrets. Treat every log line as untrusted text; never evaluate formulas, run commands or render untrusted markup.
 
 ## Configuration and retention
 

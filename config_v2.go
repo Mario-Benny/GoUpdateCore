@@ -58,33 +58,36 @@ func loadConfig(root string) (map[string]any, map[string]any, error) {
 	for i, name := range []string{"userdata.json", "coredata.json"} {
 		if err := checkExistingDir(filepath.Join(root, "data")); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				return nil, nil, inputErr("configuration missing: run init")
+				return nil, nil, tagErr(errNotInit, "configuration not initialized: run init")
 			}
-			return nil, nil, err
+			return nil, nil, tagErr(errCfgRead, "cannot access data directory: %v", err)
 		}
 		b, err := readBounded(filepath.Join(root, "data", name))
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				return nil, nil, inputErr("%s missing: run init", name)
+				return nil, nil, tagErr(errCfgMissing, "%s missing: run init", name)
 			}
-			return nil, nil, fmt.Errorf("%s: %w", name, err)
+			return nil, nil, tagErr(errCfgRead, "cannot read %s: %v", name, err)
 		}
 		if err = json.Unmarshal(b, &maps[i]); err != nil {
-			return nil, nil, fmt.Errorf("%w: %s: %w", errInput, name, err)
+			return nil, nil, tagErr(errCfgJSON, "%s: invalid JSON: %v", name, err)
+		}
+		if maps[i] == nil {
+			return nil, nil, tagErr(errCfgJSON, "%s: JSON object required", name)
 		}
 		if maps[i]["schema_version"] != float64(configSchema) {
 			v := maps[i]["schema_version"]
 			if v == nil {
 				v = "missing"
 			}
-			return nil, nil, inputErr("%s uses unsupported schema_version %v; requires schema_version %d", name, v, configSchema)
+			return nil, nil, tagErr(errCfgSchema, "%s uses unsupported schema_version %v; requires schema_version %d", name, v, configSchema)
 		}
 	}
 	if err := checkKeys(maps[0], "userdata", "schema_version", "defaults", "version", "trusted_manifest_keys"); err != nil {
-		return nil, nil, err
+		return nil, nil, configError(errCfgInvalid, err)
 	}
 	if err := checkKeys(maps[1], "coredata", "schema_version", "download", "security", "network", "cleanup", "update", "logging", "host"); err != nil {
-		return nil, nil, err
+		return nil, nil, configError(errCfgInvalid, err)
 	}
 	for _, entry := range []struct {
 		parent  map[string]any
@@ -107,30 +110,30 @@ func loadConfig(root string) (map[string]any, map[string]any, error) {
 		}
 		value, ok := raw.(map[string]any)
 		if !ok {
-			return nil, nil, inputErr("%s must be an object", entry.key)
+			return nil, nil, tagErr(errCfgInvalid, "%s must be an object", entry.key)
 		}
 		if err := checkKeys(value, entry.key, entry.allowed...); err != nil {
-			return nil, nil, err
+			return nil, nil, configError(errCfgInvalid, err)
 		}
 	}
 	policy, err := parsePolicy(maps[1])
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, configError(errCfgInvalid, err)
 	}
 	params, err := resolveParams(maps[0], nil, policy)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, configError(errCfgInvalid, err)
 	}
 	if policy.SignatureRequired && params.ManifestURL != "" && len(params.TrustedManifestKeys) == 0 {
-		return nil, nil, inputErr("trusted_manifest_keys required for signed manifest")
+		return nil, nil, tagErr(errCfgInvalid, "trusted_manifest_keys required for signed manifest")
 	}
 	for _, key := range []string{"proxy_mode", "proxy_url"} {
 		if _, err := optionalString(section(maps[1], "network"), key); err != nil {
-			return nil, nil, err
+			return nil, nil, configError(errCfgInvalid, err)
 		}
 	}
 	if _, err = proxyFunction(maps[1]); err != nil {
-		return nil, nil, err
+		return nil, nil, configError(errCfgInvalid, err)
 	}
 	return maps[0], maps[1], nil
 }

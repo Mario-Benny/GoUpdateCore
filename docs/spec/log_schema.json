@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "core_version": "1.2.0",
+  "core_version": "1.2.1",
   "config_schema": 5,
   "format": "text",
   "encoding": "UTF-8",
@@ -32,7 +32,15 @@
   },
   "redaction": {
     "applies_to": "detail only",
-    "pattern": "(?i)https?://|socks5://|authorization|bearer |token|password|passwd|secret|api[_-]?key|://|[?&][^=\\s]+=",
+    "strategy": "structured",
+    "rules": [
+      "URLs keep the scheme and safe host with optional port; userinfo, path, query and fragment are replaced with [redacted].",
+      "Bearer credentials keep the scheme keyword and receive [redacted] for the token.",
+      "Cookie and Set-Cookie values are replaced with [redacted].",
+      "Sensitive key/value pairs keep the key and separator while the value becomes [redacted].",
+      "Quoted values, values containing spaces, pipes, quotes or escaped characters are redacted as one value; structured fields are processed before generic text escaping, and known diagnostic fields such as code, stage, attempt, status and retryable are preserved."
+    ],
+    "sensitive_keys": ["authorization", "proxy-authorization", "proxy-auth", "cookie", "set-cookie", "token", "access_token", "refresh_token", "id_token", "api_key", "apikey", "password", "passwd", "pwd", "passphrase", "secret", "client_secret", "signature", "sig", "x-amz-signature", "x-amz-credential", "x-amz-security-token", "x-goog-signature", "x-goog-credential", "credential", "user", "username"],
     "max_runes": 1024,
     "truncation_suffix": "...",
     "replacement": "[redacted]"
